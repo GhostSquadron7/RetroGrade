@@ -41,11 +41,15 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -67,11 +71,24 @@ fun EditorScreen(
 ) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
     val performanceConfig by viewModel.performanceConfig.collectAsStateWithLifecycle()
+    val snackbarHostState = remember { SnackbarHostState() }
 
-    Column(
+    LaunchedEffect(uiState.errorMessage, uiState.photo) {
+        val msg = uiState.errorMessage
+        if (msg != null && uiState.photo != null) {
+            snackbarHostState.showSnackbar(msg)
+            viewModel.clearError()
+        }
+    }
+
+    Box(
         modifier = Modifier
             .fillMaxSize()
             .background(MaterialTheme.colorScheme.background)
+    ) {
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
             .statusBarsPadding()
             .navigationBarsPadding()
             .imePadding(),
@@ -135,7 +152,7 @@ fun EditorScreen(
                     colors = ButtonDefaults.buttonColors(containerColor = TerracottaCoral),
                     contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
                     modifier = Modifier
-                        .height(42.dp)
+                        .heightIn(min = 48.dp)
                         .testTag("editor_save_button")
                 ) {
                     if (uiState.isSaving) {
@@ -192,6 +209,7 @@ fun EditorScreen(
                         onStartStroke = { viewModel.startStroke(it) },
                         onAppendStroke = { viewModel.appendStrokePoint(it) },
                         onFinishStroke = { viewModel.finishStroke() },
+                        onOverlayDragStart = { viewModel.beginOverlayDrag() },
                         performanceConfig = performanceConfig
                     )
                 }
@@ -290,6 +308,15 @@ fun EditorScreen(
                 }
             }
         }
+    }
+
+    SnackbarHost(
+        hostState = snackbarHostState,
+        modifier = Modifier
+            .align(Alignment.BottomCenter)
+            .navigationBarsPadding()
+            .padding(bottom = 16.dp)
+    )
     }
 }
 

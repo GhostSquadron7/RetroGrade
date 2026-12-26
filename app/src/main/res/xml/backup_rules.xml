@@ -6,8 +6,9 @@
    See https://developer.android.com/about/versions/12/backup-restore
 -->
 <full-backup-content>
-    <!--
-   <include domain="sharedpref" path="."/>
-   <exclude domain="sharedpref" path="device.xml"/>
--->
+    <!-- Keep all user photos and local print library strictly on-device with zero cloud upload -->
+    <exclude domain="file" path="photos" />
+    <exclude domain="database" path="snapora_local.db" />
+    <exclude domain="database" path="snapora_local.db-wal" />
+    <exclude domain="database" path="snapora_local.db-shm" />
 </full-backup-content>

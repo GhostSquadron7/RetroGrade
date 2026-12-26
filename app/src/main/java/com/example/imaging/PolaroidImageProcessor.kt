@@ -93,12 +93,8 @@ class PolaroidImageProcessor(private val context: Context) {
             }
         } ?: return@withContext null
 
-        val exifRotation = readExifRotation(path)
-        if (exifRotation != 0) {
-            rotateBitmap(decoded, exifRotation)
-        } else {
-            decoded
-        }
+        val exifOrientation = readExifOrientation(path)
+        applyExifOrientation(decoded, exifOrientation, recycleSource = true)
     }
 
     /**
@@ -138,15 +134,15 @@ class PolaroidImageProcessor(private val context: Context) {
             }
         } ?: return@withContext null
 
-        val exifRotation = try {
+        val exifOrientation = try {
             context.contentResolver.openInputStream(uri)?.use { stream ->
-                readExifRotationFromInterface(ExifInterface(stream))
-            } ?: 0
+                readExifOrientationFromInterface(ExifInterface(stream))
+            } ?: ExifInterface.ORIENTATION_NORMAL
         } catch (_: Exception) {
-            0
+            ExifInterface.ORIENTATION_NORMAL
         }
 
-        if (exifRotation != 0) rotateBitmap(decoded, exifRotation) else decoded
+        applyExifOrientation(decoded, exifOrientation, recycleSource = true)
     }
 
     /**
@@ -168,23 +164,32 @@ class PolaroidImageProcessor(private val context: Context) {
         }
 
         // 2. Crop according to user crop preset or target format window ratio
-        val targetRatio = editState.cropPreset.ratio ?: editState.format.imageAspectRatio
-        val cropped = centerCropToAspectRatio(rotated, targetRatio)
-        if (rotated !== source && rotated !== cropped) {
-            rotated.recycle()
-        }
+        var cropped: Bitmap? = null
+        val outBitmap: Bitmap
+        try {
+            val targetRatio = editState.cropPreset.ratio ?: editState.format.imageAspectRatio
+            cropped = centerCropToAspectRatio(rotated, targetRatio)
+            if (rotated !== source && rotated !== cropped && !rotated.isRecycled) {
+                rotated.recycle()
+            }
 
-        val outBitmap = createBitmap(cropped.width, cropped.height)
+            outBitmap = createBitmap(cropped.width, cropped.height)
+            val canvas = Canvas(outBitmap)
+
+            // 3. Apply combined ColorMatrix (exposure + brightness + contrast + saturation + vintage film)
+            val colorPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG).apply {
+                colorFilter = ColorMatrixColorFilter(buildCombinedColorMatrix(editState))
+            }
+            canvas.drawBitmap(cropped, 0f, 0f, colorPaint)
+        } finally {
+            if (rotated !== source && rotated !== cropped && !rotated.isRecycled) {
+                rotated.recycle()
+            }
+            if (cropped != null && cropped !== source && !cropped.isRecycled) {
+                cropped.recycle()
+            }
+        }
         val canvas = Canvas(outBitmap)
-
-        // 3. Apply combined ColorMatrix (exposure + brightness + contrast + saturation + vintage film)
-        val colorPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG).apply {
-            colorFilter = ColorMatrixColorFilter(buildCombinedColorMatrix(editState))
-        }
-        canvas.drawBitmap(cropped, 0f, 0f, colorPaint)
-        if (cropped !== source) {
-            cropped.recycle()
-        }
 
         // 4. Film grain
         if (editState.grain > 0.01f) {
@@ -229,84 +234,87 @@ class PolaroidImageProcessor(private val context: Context) {
         val innerPhoto = renderEditedPhotoWindow(source, editState, timestampMs, includeOverlays = true)
         val style = editState.frameStyle
 
-        val result = if (format.isStrip) {
-            renderVerticalPhotoStrip(innerPhoto, editState)
-        } else {
-            val photoW = innerPhoto.width
-            val photoH = innerPhoto.height
-            val sideBorder = (photoW * format.sideBorderFraction).roundToInt().coerceAtLeast(16)
-            val topBorder = (photoW * format.topBorderFraction).roundToInt().coerceAtLeast(16)
-            val bottomBorder = (photoW * format.bottomBorderFraction).roundToInt().coerceAtLeast(48)
+        return@withContext try {
+            if (format.isStrip) {
+                renderVerticalPhotoStrip(innerPhoto, editState)
+            } else {
+                val photoW = innerPhoto.width
+                val photoH = innerPhoto.height
+                val sideBorder = (photoW * format.sideBorderFraction).roundToInt().coerceAtLeast(16)
+                val topBorder = (photoW * format.topBorderFraction).roundToInt().coerceAtLeast(16)
+                val bottomBorder = (photoW * format.bottomBorderFraction).roundToInt().coerceAtLeast(48)
 
-            val totalW = photoW + sideBorder * 2
-            val totalH = topBorder + photoH + bottomBorder
+                val totalW = photoW + sideBorder * 2
+                val totalH = topBorder + photoH + bottomBorder
 
-            val framed = createBitmap(totalW, totalH)
-            val canvas = Canvas(framed)
+                val framed = createBitmap(totalW, totalH)
+                val canvas = Canvas(framed)
 
-            // Paper fill
-            canvas.drawColor(style.paperColorArgb)
+                // Paper fill
+                canvas.drawColor(style.paperColorArgb)
 
-            // Subtle aged paper texture if requested
-            if (style.hasPaperGrain) {
-                drawFilmGrain(canvas, totalW, totalH, 0.16f)
-            }
+                // Subtle aged paper texture if requested
+                if (style.hasPaperGrain) {
+                    drawFilmGrain(canvas, totalW, totalH, 0.16f)
+                }
 
-            // Subtle outer border hairline
-            val borderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                color = style.borderStrokeArgb
-                this.style = Paint.Style.STROKE
-                strokeWidth = max(2f, totalW * 0.003f)
-            }
-            canvas.drawRect(0f, 0f, totalW.toFloat(), totalH.toFloat(), borderPaint)
+                // Subtle outer border hairline
+                val borderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                    color = style.borderStrokeArgb
+                    this.style = Paint.Style.STROKE
+                    strokeWidth = max(2f, totalW * 0.003f)
+                }
+                canvas.drawRect(0f, 0f, totalW.toFloat(), totalH.toFloat(), borderPaint)
 
-            // Recessed inner frame shadow behind photo
-            val photoRect = RectF(
-                sideBorder.toFloat(),
-                topBorder.toFloat(),
-                (sideBorder + photoW).toFloat(),
-                (topBorder + photoH).toFloat()
-            )
-            val shadowPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                color = Color.argb(40, 20, 16, 12)
-            }
-            canvas.drawRect(
-                photoRect.left - 2f,
-                photoRect.top - 2f,
-                photoRect.right + 2f,
-                photoRect.bottom + 2f,
-                shadowPaint
-            )
-
-            // Draw the processed photo
-            canvas.drawBitmap(innerPhoto, photoRect.left, photoRect.top, null)
-
-            // Subtle inner recessed lip at top edge of photo
-            val innerShadowPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                color = Color.argb(38, 0, 0, 0)
-                this.style = Paint.Style.STROKE
-                strokeWidth = max(2f, photoW * 0.004f)
-            }
-            canvas.drawRect(photoRect, innerShadowPaint)
-
-            // Handwritten caption in the bottom Polaroid chin
-            if (format.supportsCaption && editState.caption.isNotBlank()) {
-                drawCaption(
-                    canvas = canvas,
-                    caption = editState.caption.trim(),
-                    inkColorArgb = style.inkColorArgb,
-                    areaLeft = sideBorder.toFloat(),
-                    areaTop = photoRect.bottom,
-                    areaWidth = photoW.toFloat(),
-                    areaHeight = bottomBorder.toFloat()
+                // Recessed inner frame shadow behind photo
+                val photoRect = RectF(
+                    sideBorder.toFloat(),
+                    topBorder.toFloat(),
+                    (sideBorder + photoW).toFloat(),
+                    (topBorder + photoH).toFloat()
                 )
+                val shadowPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                    color = Color.argb(40, 20, 16, 12)
+                }
+                canvas.drawRect(
+                    photoRect.left - 2f,
+                    photoRect.top - 2f,
+                    photoRect.right + 2f,
+                    photoRect.bottom + 2f,
+                    shadowPaint
+                )
+
+                // Draw the processed photo
+                canvas.drawBitmap(innerPhoto, photoRect.left, photoRect.top, null)
+
+                // Subtle inner recessed lip at top edge of photo
+                val innerShadowPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                    color = Color.argb(38, 0, 0, 0)
+                    this.style = Paint.Style.STROKE
+                    strokeWidth = max(2f, photoW * 0.004f)
+                }
+                canvas.drawRect(photoRect, innerShadowPaint)
+
+                // Handwritten caption in the bottom Polaroid chin
+                if (format.supportsCaption && editState.caption.isNotBlank()) {
+                    drawCaption(
+                        canvas = canvas,
+                        caption = editState.caption.trim(),
+                        inkColorArgb = style.inkColorArgb,
+                        areaLeft = sideBorder.toFloat(),
+                        areaTop = photoRect.bottom,
+                        areaWidth = photoW.toFloat(),
+                        areaHeight = bottomBorder.toFloat()
+                    )
+                }
+
+                framed
             }
-
-            framed
+        } finally {
+            if (!innerPhoto.isRecycled) {
+                innerPhoto.recycle()
+            }
         }
-
-        innerPhoto.recycle()
-        result
     }
 
     private fun renderVerticalPhotoStrip(
@@ -327,58 +335,61 @@ class PolaroidImageProcessor(private val context: Context) {
         val totalH = topPad + frameH * 3 + gap * 2 + bottomPad
 
         val strip = createBitmap(totalW, totalH)
-        val canvas = Canvas(strip)
-        canvas.drawColor(style.paperColorArgb)
+        try {
+            val canvas = Canvas(strip)
+            canvas.drawColor(style.paperColorArgb)
 
-        if (style.hasPaperGrain) {
-            drawFilmGrain(canvas, totalW, totalH, 0.14f)
-        }
-
-        // Subtle exposure variations across the 3 photobooth frames for authentic analog charm
-        val panelMatrices = listOf(
-            ColorMatrix(), // Frame 1: exact edited look
-            ColorMatrix(
-                floatArrayOf(
-                    1.05f, 0.02f, 0f, 0f, 6f,
-                    0f, 1.03f, 0f, 0f, 4f,
-                    0f, 0f, 0.96f, 0f, 2f,
-                    0f, 0f, 0f, 1f, 0f
-                )
-            ),
-            ColorMatrix(
-                floatArrayOf(
-                    0.96f, 0.03f, 0.02f, 0f, 10f,
-                    0.01f, 0.96f, 0.02f, 0f, 10f,
-                    0.02f, 0.02f, 0.95f, 0f, 12f,
-                    0f, 0f, 0f, 1f, 0f
-                )
-            )
-        )
-
-        val borderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = Color.argb(38, 0, 0, 0)
-            this.style = Paint.Style.STROKE
-            strokeWidth = max(2f, frameW * 0.004f)
-        }
-
-        for (index in 0 until 3) {
-            val top = (topPad + index * (frameH + gap)).toFloat()
-            val paint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG).apply {
-                colorFilter = ColorMatrixColorFilter(panelMatrices[index])
+            if (style.hasPaperGrain) {
+                drawFilmGrain(canvas, totalW, totalH, 0.14f)
             }
-            canvas.drawBitmap(scaledBase, sidePad.toFloat(), top, paint)
-            canvas.drawRect(
-                sidePad.toFloat(),
-                top,
-                (sidePad + frameW).toFloat(),
-                top + frameH,
-                borderPaint
-            )
-        }
 
-        if (scaledBase !== innerPhoto) {
-            scaledBase.recycle()
+            // Subtle exposure variations across the 3 photobooth frames for authentic analog charm
+            val panelMatrices = listOf(
+                ColorMatrix(), // Frame 1: exact edited look
+                ColorMatrix(
+                    floatArrayOf(
+                        1.05f, 0.02f, 0f, 0f, 6f,
+                        0f, 1.03f, 0f, 0f, 4f,
+                        0f, 0f, 0.96f, 0f, 2f,
+                        0f, 0f, 0f, 1f, 0f
+                    )
+                ),
+                ColorMatrix(
+                    floatArrayOf(
+                        0.96f, 0.03f, 0.02f, 0f, 10f,
+                        0.01f, 0.96f, 0.02f, 0f, 10f,
+                        0.02f, 0.02f, 0.95f, 0f, 12f,
+                        0f, 0f, 0f, 1f, 0f
+                    )
+                )
+            )
+
+            val borderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                color = Color.argb(38, 0, 0, 0)
+                this.style = Paint.Style.STROKE
+                strokeWidth = max(2f, frameW * 0.004f)
+            }
+
+            for (index in 0 until 3) {
+                val top = (topPad + index * (frameH + gap)).toFloat()
+                val paint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG).apply {
+                    colorFilter = ColorMatrixColorFilter(panelMatrices[index])
+                }
+                canvas.drawBitmap(scaledBase, sidePad.toFloat(), top, paint)
+                canvas.drawRect(
+                    sidePad.toFloat(),
+                    top,
+                    (sidePad + frameW).toFloat(),
+                    top + frameH,
+                    borderPaint
+                )
+            }
+        } finally {
+            if (scaledBase !== innerPhoto && !scaledBase.isRecycled) {
+                scaledBase.recycle()
+            }
         }
+        val canvas = Canvas(strip)
 
         // Bottom caption or Snapora photobooth mark
         val captionText = editState.caption.trim().ifEmpty { "SNAPORA" }
@@ -696,26 +707,90 @@ class PolaroidImageProcessor(private val context: Context) {
         return rotated
     }
 
-    private fun readExifRotation(path: String): Int {
+    /**
+     * Applies any of the 8 standard EXIF orientation transforms (rotations AND horizontal/vertical
+     * mirrors used by CameraX front-camera `isReversedHorizontal` metadata).
+     */
+    fun applyExifOrientation(
+        source: Bitmap,
+        orientation: Int,
+        recycleSource: Boolean = true
+    ): Bitmap {
+        val w = source.width
+        val h = source.height
+        val matrix = Matrix()
+        val outW: Int
+        val outH: Int
+        when (orientation) {
+            ExifInterface.ORIENTATION_FLIP_HORIZONTAL -> {
+                outW = w
+                outH = h
+                matrix.setScale(-1f, 1f)
+                matrix.postTranslate(w.toFloat(), 0f)
+            }
+            ExifInterface.ORIENTATION_ROTATE_180 -> {
+                outW = w
+                outH = h
+                matrix.setRotate(180f)
+                matrix.postTranslate(w.toFloat(), h.toFloat())
+            }
+            ExifInterface.ORIENTATION_FLIP_VERTICAL -> {
+                outW = w
+                outH = h
+                matrix.setScale(1f, -1f)
+                matrix.postTranslate(0f, h.toFloat())
+            }
+            ExifInterface.ORIENTATION_TRANSPOSE -> {
+                outW = h
+                outH = w
+                matrix.setRotate(90f)
+                matrix.postScale(-1f, 1f)
+            }
+            ExifInterface.ORIENTATION_ROTATE_90 -> {
+                outW = h
+                outH = w
+                matrix.setRotate(90f)
+                matrix.postTranslate(h.toFloat(), 0f)
+            }
+            ExifInterface.ORIENTATION_TRANSVERSE -> {
+                outW = h
+                outH = w
+                matrix.setRotate(270f)
+                matrix.postScale(-1f, 1f)
+                matrix.postTranslate(h.toFloat(), w.toFloat())
+            }
+            ExifInterface.ORIENTATION_ROTATE_270 -> {
+                outW = h
+                outH = w
+                matrix.setRotate(270f)
+                matrix.postTranslate(0f, w.toFloat())
+            }
+            else -> return source
+        }
+        val config = source.config ?: Bitmap.Config.ARGB_8888
+        val transformed = createBitmap(outW, outH, config)
+        val canvas = Canvas(transformed)
+        val paint = Paint(Paint.FILTER_BITMAP_FLAG)
+        canvas.drawBitmap(source, matrix, paint)
+        if (recycleSource && transformed !== source && !source.isRecycled) {
+            source.recycle()
+        }
+        return transformed
+    }
+
+    private fun readExifOrientation(path: String): Int {
         return try {
-            readExifRotationFromInterface(ExifInterface(path))
+            readExifOrientationFromInterface(ExifInterface(path))
         } catch (_: Exception) {
-            0
+            ExifInterface.ORIENTATION_NORMAL
         }
     }
 
-    private fun readExifRotationFromInterface(exif: ExifInterface): Int {
-        return when (
-            exif.getAttributeInt(
-                ExifInterface.TAG_ORIENTATION,
-                ExifInterface.ORIENTATION_NORMAL
-            )
-        ) {
-            ExifInterface.ORIENTATION_ROTATE_90 -> 90
-            ExifInterface.ORIENTATION_ROTATE_180 -> 180
-            ExifInterface.ORIENTATION_ROTATE_270 -> 270
-            else -> 0
-        }
+    private fun readExifOrientationFromInterface(exif: ExifInterface): Int {
+        return exif.getAttributeInt(
+            ExifInterface.TAG_ORIENTATION,
+            ExifInterface.ORIENTATION_NORMAL
+        )
     }
 
     fun calculateInSampleSize(width: Int, height: Int, maxDim: Int): Int {

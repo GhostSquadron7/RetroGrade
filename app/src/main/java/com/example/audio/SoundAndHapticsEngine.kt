@@ -94,14 +94,10 @@ class SoundAndHapticsEngine(private val context: Context) {
     fun playPolaroidEject() {
         if (soundEnabled) playPcmAsync(getEjectPcm())
         if (hapticsEnabled) {
-            val vibrator = getVibrator() ?: return
-            try {
-                val timings = longArrayOf(0, 55, 35, 70, 35, 85, 40, 60, 40, 90)
-                val amps = intArrayOf(0, 75, 0, 95, 0, 110, 0, 85, 0, 60)
-                vibrator.vibrate(VibrationEffect.createWaveform(timings, amps, -1))
-            } catch (_: Exception) {
-                // Ignore on devices without amplitude control
-            }
+            vibrateWaveform(
+                timings = longArrayOf(0, 55, 35, 70, 35, 85, 40, 60, 40, 90),
+                amplitudes = intArrayOf(0, 75, 0, 95, 0, 110, 0, 85, 0, 60)
+            )
         }
     }
 
@@ -121,18 +117,25 @@ class SoundAndHapticsEngine(private val context: Context) {
 
     fun playDevelopComplete() {
         if (hapticsEnabled) {
-            val vibrator = getVibrator() ?: return
-            try {
-                vibrator.vibrate(
-                    VibrationEffect.createWaveform(
-                        longArrayOf(0, 22, 45, 35),
-                        intArrayOf(0, 110, 0, 175),
-                        -1
-                    )
-                )
-            } catch (_: Exception) {
-                // Ignore
+            vibrateWaveform(
+                timings = longArrayOf(0, 22, 45, 35),
+                amplitudes = intArrayOf(0, 110, 0, 175)
+            )
+        }
+    }
+
+    private fun vibrateWaveform(timings: LongArray, amplitudes: IntArray) {
+        val vibrator = getVibrator() ?: return
+        try {
+            if (!vibrator.hasVibrator()) return
+            val effect = if (vibrator.hasAmplitudeControl()) {
+                VibrationEffect.createWaveform(timings, amplitudes, -1)
+            } else {
+                VibrationEffect.createWaveform(timings, -1)
             }
+            vibrator.vibrate(effect)
+        } catch (_: Exception) {
+            // Gracefully ignore vibration failures on constrained hardware
         }
     }
 
@@ -140,12 +143,12 @@ class SoundAndHapticsEngine(private val context: Context) {
         val vibrator = getVibrator() ?: return
         try {
             if (vibrator.hasVibrator()) {
-                vibrator.vibrate(
-                    VibrationEffect.createOneShot(
-                        durationMs,
-                        amplitude.coerceIn(1, 255)
-                    )
-                )
+                val resolvedAmplitude = if (vibrator.hasAmplitudeControl()) {
+                    amplitude.coerceIn(1, 255)
+                } else {
+                    VibrationEffect.DEFAULT_AMPLITUDE
+                }
+                vibrator.vibrate(VibrationEffect.createOneShot(durationMs, resolvedAmplitude))
             }
         } catch (_: Exception) {
             // Gracefully ignore vibration failures

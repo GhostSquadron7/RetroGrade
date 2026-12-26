@@ -79,9 +79,9 @@ import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Timer
 import androidx.compose.material.icons.filled.Timer10
 import androidx.compose.material.icons.filled.Timer3
+import androidx.compose.material.icons.automirrored.filled.VolumeOff
+import androidx.compose.material.icons.automirrored.filled.VolumeUp
 import androidx.compose.material.icons.filled.Videocam
-import androidx.compose.material.icons.filled.VolumeOff
-import androidx.compose.material.icons.filled.VolumeUp
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -99,6 +99,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -146,6 +147,7 @@ import com.example.ui.theme.JetBrainsMonoFamily
 import com.example.ui.theme.MustardGold
 import com.example.ui.theme.PaperIvory
 import com.example.ui.theme.TerracottaCoral
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -226,6 +228,7 @@ fun CameraScreen(
                 }
                 Lifecycle.Event.ON_PAUSE -> {
                     isLifecyclePaused = true
+                    screenFlashActive = false
                     countdownJob?.cancel()
                     countdownJob = null
                     viewModel.updateTimerCountdown(0)
@@ -279,8 +282,13 @@ fun CameraScreen(
         val handler = Handler(Looper.getMainLooper())
         val callback = object : CameraManager.AvailabilityCallback() {
             override fun onCameraAvailable(cameraId: String) {
-                val knownIds = viewModel.uiState.value.availableCameras.map { it.cameraId }
-                if (boundCamera == null || cameraId !in knownIds) {
+                val state = viewModel.uiState.value
+                val knownIds = state.availableCameras.map { it.cameraId }
+                // Only rebind when recovering from an unavailable-camera error or when a brand-new
+                // external/USB camera is hotplugged after initial camera discovery has completed.
+                val recoveringFromError = state.cameraUnavailableError != null
+                val hotpluggedNewCamera = knownIds.isNotEmpty() && cameraId !in knownIds
+                if (recoveringFromError || hotpluggedNewCamera) {
                     bindRetryTrigger++
                 }
             }
@@ -568,51 +576,63 @@ fun CameraScreen(
         }
 
         scope.launch {
-            if (useScreenFlashSimulation) {
-                screenFlashActive = true
-                delay(180)
-            }
-
-            viewModel.soundAndHaptics.playShutter()
-
-            launch {
-                flashAlpha.snapTo(0.88f)
-                flashAlpha.animateTo(0f, animationSpec = tween(240))
-            }
-            launch {
-                shutterCurtainProgress.animateTo(0.82f, animationSpec = tween(75))
-                shutterCurtainProgress.animateTo(0f, animationSpec = tween(200))
-            }
-
-            val displayManager = context.getSystemService(DisplayManager::class.java)
-            capture.targetRotation = displayManager?.getDisplay(Display.DEFAULT_DISPLAY)?.rotation
-                ?: Surface.ROTATION_0
-
-            val metadata = ImageCapture.Metadata().apply {
-                isReversedHorizontal = mirrorSelfie
-            }
-            val outputOptions = ImageCapture.OutputFileOptions.Builder(outFile)
-                .setMetadata(metadata)
-                .build()
-
-            capture.takePicture(
-                outputOptions,
-                ContextCompat.getMainExecutor(context),
-                object : ImageCapture.OnImageSavedCallback {
-                    override fun onImageSaved(outputFileResults: ImageCapture.OutputFileResults) {
-                        screenFlashActive = false
-                        viewModel.onRealCaptureSaved(outFile)
-                    }
-
-                    override fun onError(exception: ImageCaptureException) {
-                        screenFlashActive = false
-                        outFile.delete()
-                        viewModel.onCaptureFailed(
-                            "Capture failed: ${exception.localizedMessage ?: "please try again"}"
-                        )
-                    }
+            try {
+                if (useScreenFlashSimulation) {
+                    screenFlashActive = true
+                    delay(180)
                 }
-            )
+
+                viewModel.soundAndHaptics.playShutter()
+
+                launch {
+                    flashAlpha.snapTo(0.88f)
+                    flashAlpha.animateTo(0f, animationSpec = tween(240))
+                }
+                launch {
+                    shutterCurtainProgress.animateTo(0.82f, animationSpec = tween(75))
+                    shutterCurtainProgress.animateTo(0f, animationSpec = tween(200))
+                }
+
+                val displayManager = context.getSystemService(DisplayManager::class.java)
+                capture.targetRotation = displayManager?.getDisplay(Display.DEFAULT_DISPLAY)?.rotation
+                    ?: Surface.ROTATION_0
+
+                val metadata = ImageCapture.Metadata().apply {
+                    isReversedHorizontal = mirrorSelfie
+                }
+                val outputOptions = ImageCapture.OutputFileOptions.Builder(outFile)
+                    .setMetadata(metadata)
+                    .build()
+
+                capture.takePicture(
+                    outputOptions,
+                    ContextCompat.getMainExecutor(context),
+                    object : ImageCapture.OnImageSavedCallback {
+                        override fun onImageSaved(outputFileResults: ImageCapture.OutputFileResults) {
+                            screenFlashActive = false
+                            viewModel.onRealCaptureSaved(outFile)
+                        }
+
+                        override fun onError(exception: ImageCaptureException) {
+                            screenFlashActive = false
+                            outFile.delete()
+                            viewModel.onCaptureFailed(
+                                "Capture failed: ${exception.localizedMessage ?: "please try again"}"
+                            )
+                        }
+                    }
+                )
+            } catch (ce: CancellationException) {
+                screenFlashActive = false
+                outFile.delete()
+                throw ce
+            } catch (e: Exception) {
+                screenFlashActive = false
+                outFile.delete()
+                viewModel.onCaptureFailed(
+                    "Capture failed: ${e.localizedMessage ?: "please try again"}"
+                )
+            }
         }
     }
 
@@ -719,7 +739,7 @@ fun CameraScreen(
                         modifier = Modifier.testTag("camera_sound_button")
                     ) {
                         Icon(
-                            imageVector = if (userSettings.soundEnabled) Icons.Default.VolumeUp else Icons.Default.VolumeOff,
+                            imageVector = if (userSettings.soundEnabled) Icons.AutoMirrored.Filled.VolumeUp else Icons.AutoMirrored.Filled.VolumeOff,
                             contentDescription = stringResource(R.string.camera_sound_cd),
                             tint = if (userSettings.soundEnabled) MaterialTheme.colorScheme.onBackground else MaterialTheme.colorScheme.onSurfaceVariant,
                             modifier = Modifier.size(22.dp)
@@ -886,7 +906,7 @@ fun CameraScreen(
                                             Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
                                             Uri.fromParts("package", context.packageName, null)
                                         )
-                                        context.startActivity(intent)
+                                        runCatching { context.startActivity(intent) }
                                     },
                                     onImportPhoto = {
                                         photoPickerLauncher.launch(
@@ -938,7 +958,7 @@ fun CameraScreen(
                                             if (!uiState.supportsZoom) return@pointerInput
                                             detectTransformGestures { _, _, zoomChange, _ ->
                                                 if (zoomChange != 1f) {
-                                                    viewModel.setZoomRatio(uiState.zoomRatio * zoomChange)
+                                                    viewModel.scaleZoomBy(zoomChange)
                                                 }
                                             }
                                         }
@@ -966,22 +986,30 @@ fun CameraScreen(
                                             }
                                         }
                                 ) {
-                                    AndroidView(
-                                        factory = { ctx ->
-                                            PreviewView(ctx).apply {
-                                                scaleType = PreviewView.ScaleType.FILL_CENTER
-                                                // Use TextureView (COMPATIBLE) on emulators for reliable laptop webcam passthrough,
-                                                // and zero-copy SurfaceView (PERFORMANCE) on real Android phones.
-                                                implementationMode = if (isEmulatorEnv) {
-                                                    PreviewView.ImplementationMode.COMPATIBLE
-                                                } else {
-                                                    PreviewView.ImplementationMode.PERFORMANCE
+                                    // Unmirrored ("TRUE") front-camera preview uses TextureView (COMPATIBLE) so horizontal flip transforms cleanly on all GPUs;
+                                    // default mirrored selfies and rear camera use zero-copy SurfaceView (PERFORMANCE) on physical devices.
+                                    val unmirrorFrontPreview = uiState.isFrontCamera && !userSettings.mirrorFrontCamera
+                                    val useCompatibleMode = isEmulatorEnv || unmirrorFrontPreview
+                                    key(useCompatibleMode) {
+                                        AndroidView(
+                                            factory = { ctx ->
+                                                PreviewView(ctx).apply {
+                                                    scaleType = PreviewView.ScaleType.FILL_CENTER
+                                                    implementationMode = if (useCompatibleMode) {
+                                                        PreviewView.ImplementationMode.COMPATIBLE
+                                                    } else {
+                                                        PreviewView.ImplementationMode.PERFORMANCE
+                                                    }
+                                                    scaleX = if (unmirrorFrontPreview) -1f else 1f
+                                                    previewViewRef = this
                                                 }
-                                                previewViewRef = this
-                                            }
-                                        },
-                                        modifier = Modifier.fillMaxSize()
-                                    )
+                                            },
+                                            update = { pv ->
+                                                pv.scaleX = if (unmirrorFrontPreview) -1f else 1f
+                                            },
+                                            modifier = Modifier.fillMaxSize()
+                                        )
+                                    }
 
                                     ViewfinderReticleOverlay(
                                         focusOffset = focusIndicatorOffset,
@@ -1308,7 +1336,9 @@ fun CameraScreen(
             onEdit = { viewModel.saveAndOpenEditor(onOpenEditor) },
             onShare = {
                 viewModel.saveAndSharePrint { shareIntent ->
-                    context.startActivity(Intent.createChooser(shareIntent, "Share Snapora Print"))
+                    runCatching {
+                        context.startActivity(Intent.createChooser(shareIntent, "Share Snapora Print"))
+                    }
                 }
             },
             onRetake = { viewModel.retakePrint() },

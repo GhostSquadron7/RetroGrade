@@ -75,6 +75,7 @@ fun EditorCanvasPreview(
     onAppendStroke: (NormalizedPoint) -> Unit,
     onFinishStroke: () -> Unit,
     modifier: Modifier = Modifier,
+    onOverlayDragStart: () -> Unit = {},
     performanceConfig: PerformanceConfig = PerformanceConfig()
 ) {
     val format = editState.format
@@ -122,7 +123,8 @@ fun EditorCanvasPreview(
                         onMoveText = onMoveText,
                         onStartStroke = onStartStroke,
                         onAppendStroke = onAppendStroke,
-                        onFinishStroke = onFinishStroke
+                        onFinishStroke = onFinishStroke,
+                        onOverlayDragStart = onOverlayDragStart
                     )
                     // Secondary preview panels of the vertical strip
                     repeat(2) {
@@ -159,7 +161,8 @@ fun EditorCanvasPreview(
                     onMoveText = onMoveText,
                     onStartStroke = onStartStroke,
                     onAppendStroke = onAppendStroke,
-                    onFinishStroke = onFinishStroke
+                    onFinishStroke = onFinishStroke,
+                    onOverlayDragStart = onOverlayDragStart
                 )
             }
 
@@ -200,7 +203,8 @@ private fun InteractivePhotoSurface(
     onMoveText: (String, Float, Float) -> Unit,
     onStartStroke: (NormalizedPoint) -> Unit,
     onAppendStroke: (NormalizedPoint) -> Unit,
-    onFinishStroke: () -> Unit
+    onFinishStroke: () -> Unit,
+    onOverlayDragStart: () -> Unit
 ) {
     var boxSize by remember { mutableStateOf(IntSize.Zero) }
     val isDrawMode = activeTab == EditorTab.DRAW
@@ -292,17 +296,19 @@ private fun InteractivePhotoSurface(
             }
         }
 
-        // Draggable Stickers Layer
+        // Draggable Stickers Layer (centered by actual measured size so preview matches exported print)
         val containerW = boxSize.width.toFloat().coerceAtLeast(1f)
         val containerH = boxSize.height.toFloat().coerceAtLeast(1f)
         editState.stickers.forEach { sticker ->
             val selected = sticker.id == selectedStickerId
+            var stickerSize by remember(sticker.id) { mutableStateOf(IntSize.Zero) }
             Box(
                 modifier = Modifier
+                    .onSizeChanged { stickerSize = it }
                     .offset {
                         IntOffset(
-                            x = (sticker.xFraction * containerW).roundToInt() - 36,
-                            y = (sticker.yFraction * containerH).roundToInt() - 36
+                            x = (sticker.xFraction * containerW - stickerSize.width / 2f).roundToInt(),
+                            y = (sticker.yFraction * containerH - stickerSize.height / 2f).roundToInt()
                         )
                     }
                     .then(
@@ -321,7 +327,10 @@ private fun InteractivePhotoSurface(
                     .pointerInput(sticker.id, isDrawMode, boxSize) {
                         if (isDrawMode) return@pointerInput
                         detectDragGestures(
-                            onDragStart = { onSelectSticker(sticker.id) },
+                            onDragStart = {
+                                onSelectSticker(sticker.id)
+                                onOverlayDragStart()
+                            },
                             onDrag = { change, dragAmount ->
                                 change.consume()
                                 onMoveSticker(
@@ -342,15 +351,17 @@ private fun InteractivePhotoSurface(
             }
         }
 
-        // Draggable Custom Text Overlays Layer
+        // Draggable Custom Text Overlays Layer (centered by actual measured size so preview matches exported print)
         editState.textOverlays.forEach { overlay ->
             val selected = overlay.id == selectedTextId
+            var textBoxSize by remember(overlay.id) { mutableStateOf(IntSize.Zero) }
             Box(
                 modifier = Modifier
+                    .onSizeChanged { textBoxSize = it }
                     .offset {
                         IntOffset(
-                            x = (overlay.xFraction * containerW).roundToInt() - 75,
-                            y = (overlay.yFraction * containerH).roundToInt() - 24
+                            x = (overlay.xFraction * containerW - textBoxSize.width / 2f).roundToInt(),
+                            y = (overlay.yFraction * containerH - textBoxSize.height / 2f).roundToInt()
                         )
                     }
                     .clip(RoundedCornerShape(12.dp))
@@ -370,7 +381,10 @@ private fun InteractivePhotoSurface(
                     .pointerInput(overlay.id, isDrawMode, boxSize) {
                         if (isDrawMode) return@pointerInput
                         detectDragGestures(
-                            onDragStart = { onSelectText(overlay.id) },
+                            onDragStart = {
+                                onSelectText(overlay.id)
+                                onOverlayDragStart()
+                            },
                             onDrag = { change, dragAmount ->
                                 change.consume()
                                 onMoveText(

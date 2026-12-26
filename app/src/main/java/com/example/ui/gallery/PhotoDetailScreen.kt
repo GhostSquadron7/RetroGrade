@@ -181,6 +181,7 @@ fun PhotoDetailScreen(
                 if (currentPhoto != null && currentPhoto.renderedPath.isNotBlank()) {
                     val detailRequest = remember(
                         currentPhoto.renderedPath,
+                        currentPhoto.updatedAt,
                         performanceConfig.detailViewerMaxDim,
                         performanceConfig.enableCrossfade
                     ) {
@@ -272,7 +273,9 @@ fun PhotoDetailScreen(
                                 viewModel.soundAndHaptics.playButtonTap()
                                 val intent = viewModel.buildShareIntent(currentPhoto)
                                 if (intent != null) {
-                                    context.startActivity(Intent.createChooser(intent, "Share Snapora Print"))
+                                    runCatching {
+                                        context.startActivity(Intent.createChooser(intent, "Share Snapora Print"))
+                                    }
                                 }
                             }
                         )

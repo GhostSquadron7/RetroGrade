@@ -528,9 +528,15 @@ fun TextAndCaptionToolPanel(
 
         Row(
             modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
+            FilterChip(
+                selected = usePillBg,
+                onClick = { usePillBg = !usePillBg },
+                label = { Text("Badge") },
+                modifier = Modifier.testTag("editor_text_badge_toggle")
+            )
             LazyRow(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 modifier = Modifier.weight(1f)

@@ -1,5 +1,6 @@
 package com.example.data.local
 
+import android.content.ClipData
 import android.content.ContentValues
 import android.content.Context
 import android.content.Intent
@@ -22,6 +23,7 @@ import java.io.FileOutputStream
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import java.util.concurrent.atomic.AtomicLong
 
 class PhotoRepository(
     private val context: Context,
@@ -50,12 +52,16 @@ class PhotoRepository(
 
     suspend fun getById(id: Long): PhotoEntity? = photoDao.getById(id)
 
+    private val filenameSequence = AtomicLong(0L)
+
+    private fun nextUniqueToken(timestamp: Long = System.currentTimeMillis()): String =
+        "${timestamp}_${filenameSequence.incrementAndGet()}"
+
     /**
      * Creates a fresh destination file for CameraX ImageCapture.
      */
     fun createTempCaptureFile(): File {
-        val stamp = System.currentTimeMillis()
-        return File(photosDir, "orig_${stamp}.jpg")
+        return File(photosDir, "orig_${nextUniqueToken()}.jpg")
     }
 
     /**
@@ -75,21 +81,26 @@ class PhotoRepository(
             val decoded = processor.decodeBitmapSafely(originalFile.absolutePath, maxDimension = 2400)
                 ?: error("Could not read captured image file.")
 
-            val editState = PhotoEditState(
-                filter = filter,
-                format = format,
-                frameStyle = frameStyle,
-                caption = caption,
-                showDateStamp = showDateStamp
-            )
-            val rendered = processor.renderFinalPrint(decoded, editState, timestamp)
-            val renderedFile = File(photosDir, "print_${timestamp}.jpg")
-            writeHighQualityJpeg(rendered, renderedFile)
-
-            val width = rendered.width
-            val height = rendered.height
-            decoded.recycle()
-            rendered.recycle()
+            val renderedFile = File(photosDir, "print_${nextUniqueToken(timestamp)}.jpg")
+            val width: Int
+            val height: Int
+            var rendered: Bitmap? = null
+            try {
+                val editState = PhotoEditState(
+                    filter = filter,
+                    format = format,
+                    frameStyle = frameStyle,
+                    caption = caption,
+                    showDateStamp = showDateStamp
+                )
+                rendered = processor.renderFinalPrint(decoded, editState, timestamp)
+                writeHighQualityJpeg(rendered, renderedFile)
+                width = rendered.width
+                height = rendered.height
+            } finally {
+                if (!decoded.isRecycled) decoded.recycle()
+                if (rendered != null && !rendered.isRecycled) rendered.recycle()
+            }
 
             val entity = PhotoEntity(
                 originalPath = originalFile.absolutePath,
@@ -126,24 +137,30 @@ class PhotoRepository(
             val decoded = processor.decodeUriSafely(uri, maxDimension = 2400)
                 ?: error("Unable to open selected image.")
 
-            val originalFile = File(photosDir, "orig_${timestamp}.jpg")
-            writeHighQualityJpeg(decoded, originalFile)
+            val token = nextUniqueToken(timestamp)
+            val originalFile = File(photosDir, "orig_${token}.jpg")
+            val renderedFile = File(photosDir, "print_${token}.jpg")
+            val width: Int
+            val height: Int
+            var rendered: Bitmap? = null
+            try {
+                writeHighQualityJpeg(decoded, originalFile)
 
-            val editState = PhotoEditState(
-                filter = FilmFilter.POLAROID_600,
-                format = format,
-                frameStyle = PolaroidFrameStyle.CLASSIC_WHITE,
-                caption = "",
-                showDateStamp = showDateStamp
-            )
-            val rendered = processor.renderFinalPrint(decoded, editState, timestamp)
-            val renderedFile = File(photosDir, "print_${timestamp}.jpg")
-            writeHighQualityJpeg(rendered, renderedFile)
-
-            val width = rendered.width
-            val height = rendered.height
-            decoded.recycle()
-            rendered.recycle()
+                val editState = PhotoEditState(
+                    filter = FilmFilter.POLAROID_600,
+                    format = format,
+                    frameStyle = PolaroidFrameStyle.CLASSIC_WHITE,
+                    caption = "",
+                    showDateStamp = showDateStamp
+                )
+                rendered = processor.renderFinalPrint(decoded, editState, timestamp)
+                writeHighQualityJpeg(rendered, renderedFile)
+                width = rendered.width
+                height = rendered.height
+            } finally {
+                if (!decoded.isRecycled) decoded.recycle()
+                if (rendered != null && !rendered.isRecycled) rendered.recycle()
+            }
 
             val entity = PhotoEntity(
                 originalPath = originalFile.absolutePath,
@@ -175,14 +192,19 @@ class PhotoRepository(
                 ?: processor.decodeBitmapSafely(existing.renderedPath, maxDimension = 2400)
                 ?: error("Unable to load original image for full-quality export.")
 
-            val rendered = processor.renderFinalPrint(source, editState, existing.createdAt)
-            val newRenderedFile = File(photosDir, "print_${existing.id}_${System.currentTimeMillis()}.jpg")
-            writeHighQualityJpeg(rendered, newRenderedFile)
-
-            val width = rendered.width
-            val height = rendered.height
-            source.recycle()
-            rendered.recycle()
+            val newRenderedFile = File(photosDir, "print_${existing.id}_${nextUniqueToken()}.jpg")
+            val width: Int
+            val height: Int
+            var rendered: Bitmap? = null
+            try {
+                rendered = processor.renderFinalPrint(source, editState, existing.createdAt)
+                writeHighQualityJpeg(rendered, newRenderedFile)
+                width = rendered.width
+                height = rendered.height
+            } finally {
+                if (!source.isRecycled) source.recycle()
+                if (rendered != null && !rendered.isRecycled) rendered.recycle()
+            }
 
             // Remove old rendered file if distinct from original
             val oldRendered = File(existing.renderedPath)
@@ -304,6 +326,7 @@ class PhotoRepository(
         return Intent(Intent.ACTION_SEND).apply {
             type = "image/jpeg"
             putExtra(Intent.EXTRA_STREAM, uri)
+            clipData = ClipData.newRawUri("", uri)
             if (photo.caption.isNotBlank()) {
                 putExtra(Intent.EXTRA_TEXT, photo.caption)
             }

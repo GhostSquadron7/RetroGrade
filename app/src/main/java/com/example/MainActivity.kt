@@ -103,8 +103,10 @@ fun SnaporaApp(appContainer: AppContainer) {
         }
     }
 
-    LaunchedEffect(settings.performanceMode) {
+    LaunchedEffect(settings.performanceMode, settings.soundEnabled, settings.hapticsEnabled) {
         appContainer.performanceManager.updateMode(settings.performanceMode)
+        appContainer.soundAndHaptics.soundEnabled = settings.soundEnabled
+        appContainer.soundAndHaptics.hapticsEnabled = settings.hapticsEnabled
     }
 
     SnaporaTheme(darkTheme = settings.darkThemeEnabled) {
@@ -124,7 +126,8 @@ fun SnaporaApp(appContainer: AppContainer) {
                                     appContainer.settingsRepository.setOnboardingCompleted(true)
                                 }
                                 navController.navigate(SnaporaRoutes.CAMERA) {
-                                    popUpTo(SnaporaRoutes.ONBOARDING) { inclusive = true }
+                                    popUpTo(navController.graph.id) { inclusive = true }
+                                    launchSingleTop = true
                                 }
                             },
                             onButtonTap = { appContainer.soundAndHaptics.playButtonTap() }
@@ -214,8 +217,15 @@ fun SnaporaApp(appContainer: AppContainer) {
                             viewModel = editorViewModel,
                             onBack = { navController.popBackStack() },
                             onSaved = {
-                                navController.navigate(SnaporaRoutes.photoDetailRoute(photoId)) {
-                                    popUpTo(SnaporaRoutes.CAMERA)
+                                val cameFromDetail = navController.previousBackStackEntry
+                                    ?.destination?.route == SnaporaRoutes.PHOTO_DETAIL
+                                if (cameFromDetail) {
+                                    // Preserve GALLERY -> PHOTO_DETAIL stack; Room Flow refreshes detail live
+                                    navController.popBackStack()
+                                } else {
+                                    navController.navigate(SnaporaRoutes.photoDetailRoute(photoId)) {
+                                        popUpTo(SnaporaRoutes.CAMERA)
+                                    }
                                 }
                             }
                         )

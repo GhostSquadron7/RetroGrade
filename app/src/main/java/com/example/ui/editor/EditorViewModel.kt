@@ -189,6 +189,30 @@ class EditorViewModel(
         sliderBaselinePushed = false
     }
 
+    /**
+     * Captures a single Undo baseline right before dragging a sticker or text overlay so
+     * moving overlays integrates cleanly with Undo/Redo without flooding history.
+     */
+    fun beginOverlayDrag() {
+        val maxHistory = performanceConfig.value.maxUndoHistory
+        val current = _uiState.value.editState
+        if (undoStack.lastOrNull() != current) {
+            undoStack.addLast(current)
+            while (undoStack.size > maxHistory) undoStack.removeFirst()
+            redoStack.clear()
+            _uiState.update {
+                it.copy(
+                    canUndo = undoStack.isNotEmpty(),
+                    canRedo = redoStack.isNotEmpty()
+                )
+            }
+        }
+    }
+
+    fun clearError() {
+        _uiState.update { it.copy(errorMessage = null) }
+    }
+
     fun undo() {
         val previous = undoStack.removeLastOrNull() ?: return
         soundAndHaptics.playButtonTap()

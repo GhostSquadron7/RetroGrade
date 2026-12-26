@@ -64,8 +64,17 @@ class SnaporaComprehensiveQaTest {
     private lateinit var soundAndHaptics: SoundAndHapticsEngine
     private val testDispatcher = UnconfinedTestDispatcher()
 
+    private fun clearFileProviderCache() {
+        runCatching {
+            val field = androidx.core.content.FileProvider::class.java.getDeclaredField("sCache")
+            field.isAccessible = true
+            (field.get(null) as? MutableMap<*, *>)?.clear()
+        }
+    }
+
     @Before
     fun setUp() {
+        clearFileProviderCache()
         Dispatchers.setMain(testDispatcher)
         context = ApplicationProvider.getApplicationContext()
         database = Room.inMemoryDatabaseBuilder(context, SnaporaDatabase::class.java)
@@ -82,6 +91,7 @@ class SnaporaComprehensiveQaTest {
 
     @After
     fun tearDown() {
+        clearFileProviderCache()
         database.close()
         Dispatchers.resetMain()
     }

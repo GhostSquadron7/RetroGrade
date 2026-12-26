@@ -5,15 +5,16 @@
 -->
 <data-extraction-rules>
     <cloud-backup>
-        <!-- TODO: Use <include> and <exclude> to control what is backed up.
-        <include .../>
-        <exclude .../>
-        -->
+        <!-- Keep all user photos and local print library strictly on-device with zero cloud upload -->
+        <exclude domain="file" path="photos" />
+        <exclude domain="database" path="snapora_local.db" />
+        <exclude domain="database" path="snapora_local.db-wal" />
+        <exclude domain="database" path="snapora_local.db-shm" />
     </cloud-backup>
-    <!--
     <device-transfer>
-        <include .../>
-        <exclude .../>
+        <exclude domain="file" path="photos" />
+        <exclude domain="database" path="snapora_local.db" />
+        <exclude domain="database" path="snapora_local.db-wal" />
+        <exclude domain="database" path="snapora_local.db-shm" />
     </device-transfer>
-    -->
 </data-extraction-rules>

@@ -72,6 +72,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -283,14 +284,18 @@ fun DynamicIslandPolaroidOverlay(
     val pillCenterXPx = targetLeftPx + targetWidthPx / 2f
 
     Box(modifier = modifier.fillMaxSize()) {
-        // LAYER 1 (zIndex 1f): Warm darkroom backdrop scrim fades in as Polaroid expands to center
+        // LAYER 1 (zIndex 1f): Warm darkroom backdrop scrim fades in as Polaroid expands to center (draw-phase)
         if (session.isPrintOverlayActive) {
-            val scrimAlpha = (centerExpandProgress.value * 0.84f).coerceIn(0f, 0.84f)
             Box(
                 modifier = Modifier
                     .fillMaxSize()
                     .zIndex(1f)
-                    .background(Color(0xFF14110F).copy(alpha = scrimAlpha))
+                    .drawBehind {
+                        val scrimAlpha = (centerExpandProgress.value * 0.84f).coerceIn(0f, 0.84f)
+                        if (scrimAlpha > 0.005f) {
+                            drawRect(Color(0xFF14110F).copy(alpha = scrimAlpha))
+                        }
+                    }
                     .clickable(
                         interactionSource = remember { MutableInteractionSource() },
                         indication = null,
@@ -330,7 +335,7 @@ fun DynamicIslandPolaroidOverlay(
                 val minTargetClearancePx = with(density) { 16.dp.toPx() }
                 val isLandscape = metrics.screenWidthPx > metrics.screenHeightPx
                 val targetCenterX = metrics.screenWidthPx / 2f
-                val verticalAnchorRatio = if (isLandscape) 0.34f else 0.41f
+                val verticalAnchorRatio = if (isLandscape) 0.30f else 0.41f
                 val targetTopYInFullScreen = (
                     (metrics.screenHeightPx * verticalAnchorRatio) - (measuredCardSize.height / 2f)
                     ).coerceAtLeast(pillBottomPx + minTargetClearancePx)
@@ -644,7 +649,9 @@ private fun EjectingPolaroidCard(
     compactHeight: Boolean = false
 ) {
     // Wrap native Bitmap into Compose ImageBitmap ONCE per captured photo (not per animation frame)
-    val cachedImageBitmap = remember(bitmap) { bitmap?.asImageBitmap() }
+    val cachedImageBitmap = remember(bitmap) {
+        bitmap?.takeUnless { it.isRecycled }?.asImageBitmap()
+    }
 
     // Quantize saturation steps to 2% increments to avoid allocating 60 ColorMatrix objects/sec
     val quantizedStep = (developProgress * 50f).roundToInt().coerceIn(0, 50)
@@ -664,8 +671,8 @@ private fun EjectingPolaroidCard(
 
     val isBorderless = format == PhotoFormat.STANDARD_PHOTO
     val cardWidth = when {
-        compactHeight && format.isStrip -> 132.dp
-        compactHeight -> 196.dp
+        compactHeight && format.isStrip -> 118.dp
+        compactHeight -> 164.dp
         format.isStrip -> 206.dp
         else -> 292.dp
     }

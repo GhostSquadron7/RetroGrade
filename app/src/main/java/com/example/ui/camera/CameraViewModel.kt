@@ -176,6 +176,17 @@ class CameraViewModel(
         isLifecyclePaused = true
         developLoopJob?.cancel()
         developLoopJob = null
+        // Recover cleanly if paused mid-shutter delay (e.g. during front screen-flash delay)
+        if (_uiState.value.isCapturing || _dynamicIsland.value.stage == DynamicIslandStage.CAPTURING) {
+            _uiState.update { it.copy(isCapturing = false, timerCountdownSeconds = 0) }
+            _dynamicIsland.update {
+                if (it.stage == DynamicIslandStage.CAPTURING) {
+                    it.copy(stage = DynamicIslandStage.EXPANDED)
+                } else {
+                    it
+                }
+            }
+        }
     }
 
     fun onCameraScreenDisposed() {
@@ -234,16 +245,19 @@ class CameraViewModel(
                 return@launch
             }
 
-            val gradedPreview = imageProcessor.renderEditedPhotoWindow(
-                source = decoded,
-                editState = PhotoEditState(
-                    filter = chosenFilter,
-                    format = chosenFormat,
-                    showDateStamp = showDateStamp
-                ),
-                includeOverlays = false
-            )
-            decoded.recycle()
+            val gradedPreview = try {
+                imageProcessor.renderEditedPhotoWindow(
+                    source = decoded,
+                    editState = PhotoEditState(
+                        filter = chosenFilter,
+                        format = chosenFormat,
+                        showDateStamp = showDateStamp
+                    ),
+                    includeOverlays = false
+                )
+            } finally {
+                if (!decoded.isRecycled) decoded.recycle()
+            }
 
             _uiState.update { it.copy(isCapturing = false) }
             _dynamicIsland.value = DynamicIslandSession(
@@ -670,8 +684,22 @@ class CameraViewModel(
     }
 
     fun setZoomRatio(zoom: Float) {
+        if (!zoom.isFinite()) return
         _uiState.update {
             it.copy(zoomRatio = zoom.coerceIn(it.minZoomRatio, it.maxZoomRatio))
+        }
+    }
+
+    /**
+     * Applies an incremental pinch-to-zoom scale factor atomically against the latest zoom ratio,
+     * preventing stale closure snaps during continuous multi-touch pinch gestures.
+     */
+    fun scaleZoomBy(scaleFactor: Float) {
+        if (!scaleFactor.isFinite() || scaleFactor <= 0f) return
+        _uiState.update {
+            if (!it.supportsZoom) return@update it
+            val next = (it.zoomRatio * scaleFactor).coerceIn(it.minZoomRatio, it.maxZoomRatio)
+            it.copy(zoomRatio = next)
         }
     }
 

@@ -10,14 +10,11 @@ SNAPORA processes all camera photos and edits **100% locally on your device** an
 
 ## Direct APK Download
 
-> **Setup note:** Replace `YOUR_USERNAME` with your GitHub username after exporting this repository and publishing your first version tag (for example, `v0.1.0`).
+- **Latest Android APK (direct download):** [https://github.com/GhostSquadron7/Snapora/releases/latest/download/SNAPORA.apk](https://github.com/GhostSquadron7/Snapora/releases/latest/download/SNAPORA.apk)
+- **Source Code Repository:** [https://github.com/GhostSquadron7/Snapora](https://github.com/GhostSquadron7/Snapora)
+- **All Versions & Release History:** [https://github.com/GhostSquadron7/Snapora/releases](https://github.com/GhostSquadron7/Snapora/releases)
 
-- **Latest Android APK (direct download):**  
-  `https://github.com/YOUR_USERNAME/Snapora/releases/latest/download/SNAPORA.apk`
-- **Source Code Repository:**  
-  `https://github.com/YOUR_USERNAME/Snapora`
-- **All Versions & Release History:**  
-  `https://github.com/YOUR_USERNAME/Snapora/releases`
+> **Note:** If the direct APK download link returns **404 Not Found**, check the [Releases page](https://github.com/GhostSquadron7/Snapora/releases) until the first release (`v0.1.0`) has finished publishing.
 
 ---
 
@@ -54,7 +51,7 @@ SNAPORA processes all camera photos and edits **100% locally on your device** an
 
 ## Installation Instructions (Android Phone)
 
-1. Open the direct download link (`.../releases/latest/download/SNAPORA.apk`) in your phone's browser.
+1. Open the [direct download link](https://github.com/GhostSquadron7/Snapora/releases/latest/download/SNAPORA.apk) in your phone's browser.
 2. Once `SNAPORA.apk` finishes downloading, tap it in your notifications or **Files** app.
 3. If Android prompts you, enable **Install unknown apps** for your browser or Files app.
 4. Tap **Install**, launch **Snapora**, and grant **Camera** permission to start shooting instant prints.
@@ -134,8 +131,7 @@ Once configured, both CI and Release workflows automatically generate a signed p
 
 ## Reporting Bugs
 
-Found an issue or device-specific camera quirk? Open an issue at:  
-`https://github.com/YOUR_USERNAME/Snapora/issues`
+Found an issue or device-specific camera quirk? Open an issue at [https://github.com/GhostSquadron7/Snapora/issues](https://github.com/GhostSquadron7/Snapora/issues).
 
 Please include:
 1. Device model and Android version (e.g., Pixel 8, Android 15).

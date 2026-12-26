@@ -1,0 +1,67 @@
+<resources>
+    <string name="app_name">Snapora</string>
+    <string name="app_tagline">Every moment deserves a print.</string>
+
+    <!-- Onboarding -->
+    <string name="onboarding_skip">Skip</string>
+    <string name="onboarding_next">Next</string>
+    <string name="onboarding_start">Open Camera</string>
+    <string name="onboarding_page1_title">Shoot like real instant film</string>
+    <string name="onboarding_page1_desc">Frame your world through a warm vintage viewfinder with tactile shutter feedback and classic film formats.</string>
+    <string name="onboarding_page2_title">Shake to watch memories appear</string>
+    <string name="onboarding_page2_desc">Every shot ejects a crisp Polaroid print that gently develops in seconds — shake your phone to reveal it faster.</string>
+    <string name="onboarding_page3_title">100% Free &amp; Private Forever</string>
+    <string name="onboarding_page3_desc">No accounts, no ads, no cloud uploads. Every filter, frame, sticker, and brush works completely offline on your device.</string>
+
+    <!-- Camera -->
+    <string name="camera_permission_title">Camera Access Needed</string>
+    <string name="camera_permission_desc">Snapora needs your camera to capture real instant photographs. Everything stays privately on your device.</string>
+    <string name="camera_permission_grant">Allow Camera</string>
+    <string name="camera_permission_settings">Open Settings</string>
+    <string name="camera_unavailable_title">Camera Unavailable</string>
+    <string name="camera_unavailable_desc">No active camera could be opened on this device right now. You can still import and edit photos from your gallery.</string>
+    <string name="camera_import_photo">Import Photo</string>
+    <string name="camera_shutter_cd">Take instant photo</string>
+    <string name="camera_flip_cd">Switch front and rear camera</string>
+    <string name="camera_flash_cd">Toggle camera flash</string>
+    <string name="camera_sound_cd">Toggle shutter sound</string>
+    <string name="camera_gallery_cd">Open photo gallery</string>
+    <string name="camera_settings_cd">Open settings</string>
+    <string name="camera_timer_cd">Cycle shutter self-timer</string>
+    <string name="camera_emulator_webcam_badge">EMULATOR WEBCAM</string>
+
+    <!-- Developing -->
+    <string name="develop_title">Developing Print</string>
+    <string name="develop_shake_hint">Shake phone gently to develop faster</string>
+    <string name="develop_ready_title">Print Ready</string>
+    <string name="develop_caption_placeholder">Write a handwritten memory…</string>
+    <string name="develop_save_keep">Keep Print</string>
+    <string name="develop_edit">Edit Print</string>
+    <string name="develop_retake">Discard</string>
+
+    <!-- Editor -->
+    <string name="editor_title">Photo Studio</string>
+    <string name="editor_save">Save</string>
+    <string name="editor_undo_cd">Undo</string>
+    <string name="editor_redo_cd">Redo</string>
+    <string name="editor_reset">Reset</string>
+
+    <!-- Gallery -->
+    <string name="gallery_title">Print Box</string>
+    <string name="gallery_empty_title">Your print box is empty</string>
+    <string name="gallery_empty_desc">Capture your first instant moment or import a photo to print it on classic Polaroid paper.</string>
+    <string name="gallery_take_first">Take First Photo</string>
+    <string name="gallery_sort_newest">Newest</string>
+    <string name="gallery_sort_oldest">Oldest</string>
+    <string name="gallery_filter_all">All</string>
+    <string name="gallery_filter_favorites">Favorites</string>
+    <string name="gallery_delete_title">Delete this print?</string>
+    <string name="gallery_delete_desc">This permanently removes the photo from Snapora on your device.</string>
+    <string name="gallery_delete_confirm">Delete</string>
+    <string name="gallery_cancel">Cancel</string>
+
+    <!-- Settings & Privacy -->
+    <string name="settings_title">Settings</string>
+    <string name="privacy_title">Privacy Policy</string>
+    <string name="cd_back">Navigate back</string>
+</resources>

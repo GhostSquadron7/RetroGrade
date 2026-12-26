@@ -1,0 +1,33 @@
+*.iml
+.gradle
+.kotlin
+/local.properties
+/.idea/caches
+/.idea/libraries
+/.idea/modules.xml
+/.idea/workspace.xml
+/.idea/navEditor.xml
+/.idea/assetWizardSettings.xml
+.DS_Store
+/build
+/captures
+.externalNativeBuild
+.cxx
+local.properties
+
+# Environment secrets & local signing credentials (never commit)
+.env
+.env.local
+keystore.properties
+debug.keystore
+debug.keystore.base64
+google-services.json
+*.keystore
+*.jks
+*.p12
+*.pem
+
+# Local build & preview caches
+.android-preview/
+.build-outputs/
+dist/

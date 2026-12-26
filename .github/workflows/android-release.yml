@@ -1,0 +1,172 @@
+name: Publish SNAPORA GitHub Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: 'Version tag to publish (e.g. v0.1.0)'
+        required: true
+        default: 'v0.1.0'
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    name: Build & Publish SNAPORA.apk Release
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Resolve release tag
+        id: meta
+        run: |
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            TAG="${{ inputs.release_tag }}"
+          else
+            TAG="${GITHUB_REF_NAME}"
+          fi
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+          echo "Publishing SNAPORA release for tag: $TAG"
+
+      - name: Set up JDK 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Set up Gradle cache
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Ensure gradlew is executable
+        run: chmod +x gradlew
+
+      - name: Generate ephemeral Android debug keystore for CI
+        run: |
+          if [ ! -f debug.keystore ]; then
+            keytool -genkeypair -v \
+              -keystore debug.keystore \
+              -alias androiddebugkey \
+              -keyalg RSA \
+              -keysize 2048 \
+              -validity 10000 \
+              -storepass android \
+              -keypass android \
+              -dname "CN=Android Debug,O=Android,C=US"
+          fi
+
+      - name: Run Android Lint & Unit Tests before releasing
+        run: ./gradlew :app:lintDebug :app:testDebugUnitTest --stacktrace --console=plain
+
+      - name: Build SNAPORA APK (Signed Production if secrets set, else Testing Debug APK)
+        id: build_apk
+        env:
+          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+          STORE_PASSWORD: ${{ secrets.STORE_PASSWORD }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          mkdir -p dist
+
+          if [ -n "$KEYSTORE_BASE64" ] && [ -n "$STORE_PASSWORD" ] && [ -n "$KEY_PASSWORD" ]; then
+            echo "Production signing secrets detected — building signed production APK and AAB."
+            echo "$KEYSTORE_BASE64" | base64 --decode > my-upload-key.jks
+            trap 'rm -f my-upload-key.jks' EXIT
+            KEYSTORE_PATH="$PWD/my-upload-key.jks" ./gradlew :app:assembleRelease :app:bundleRelease --stacktrace --console=plain
+            cp app/build/outputs/apk/release/app-release.apk dist/SNAPORA.apk
+            cp app/build/outputs/bundle/release/app-release.aab dist/SNAPORA.aab
+            echo "build_type=production" >> "$GITHUB_OUTPUT"
+            echo "has_aab=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "No production signing secrets found — building debug-signed testing APK."
+            ./gradlew :app:assembleDebug --stacktrace --console=plain
+            cp app/build/outputs/apk/debug/app-debug.apk dist/SNAPORA.apk
+            echo "build_type=testing" >> "$GITHUB_OUTPUT"
+            echo "has_aab=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Verify SNAPORA.apk exists and record checksum
+        id: verify_apk
+        run: |
+          set -euo pipefail
+          if [ ! -s dist/SNAPORA.apk ]; then
+            echo "::error::dist/SNAPORA.apk is missing or empty — aborting GitHub Release."
+            exit 1
+          fi
+          SHA256=$(sha256sum dist/SNAPORA.apk | awk '{print $1}')
+          SIZE_HR=$(du -h dist/SNAPORA.apk | awk '{print $1}')
+          echo "sha256=$SHA256" >> "$GITHUB_OUTPUT"
+          echo "size=$SIZE_HR" >> "$GITHUB_OUTPUT"
+          echo "Verified dist/SNAPORA.apk ($SIZE_HR) — SHA-256: $SHA256"
+
+      - name: Generate release notes with installation instructions
+        run: |
+          TAG="${{ steps.meta.outputs.tag }}"
+          BUILD_TYPE="${{ steps.build_apk.outputs.build_type }}"
+          SHA256="${{ steps.verify_apk.outputs.sha256 }}"
+          SIZE_HR="${{ steps.verify_apk.outputs.size }}"
+          DIRECT_URL="https://github.com/${{ github.repository }}/releases/latest/download/SNAPORA.apk"
+
+          if [ "$BUILD_TYPE" = "production" ]; then
+            BADGE="**Build Type:** Signed Production Release"
+            WARNING_NOTE=""
+          else
+            BADGE="**Build Type:** Testing Build (Debug-Signed) — Early testing version, not a Play Store production release"
+            WARNING_NOTE="> **Note:** This is an early **testing build** signed with an automated debug key. When upgrading later to a production-signed release, Android may ask you to uninstall the testing build first."
+          fi
+
+          cat <<EOF > dist/RELEASE_NOTES.md
+          # SNAPORA ${TAG}
+
+          **Every moment deserves a print.**
+
+          ${BADGE}
+          ${WARNING_NOTE}
+
+          ## Direct Download
+          - **Android APK:** [Download SNAPORA.apk](${DIRECT_URL})
+          - **APK Size:** ${SIZE_HR}
+          - **SHA-256:** \`${SHA256}\`
+          - **Application ID:** \`com.aistudio.snapora.vxkrmp\`
+          - **Minimum Android Version:** Android 8.0 (API 26)
+
+          ## How to Install on Android
+          1. Open the direct download link above on your Android phone to download **SNAPORA.apk**.
+          2. Tap the downloaded **SNAPORA.apk** file from your notifications or Files app.
+          3. If prompted, allow installation from your browser or Files app (**Settings → Install unknown apps**).
+          4. Tap **Install**, open **Snapora**, and grant Camera permission to start taking instant Polaroid prints.
+
+          ## Privacy
+          SNAPORA processes all camera photos and edits **100% locally on your device**. It requires no cloud account, no paid subscription, no ads, and no internet permission.
+          EOF
+
+      - name: Upload SNAPORA.apk workflow artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: SNAPORA-release-${{ steps.meta.outputs.tag }}
+          path: dist/SNAPORA.apk
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Publish normal GitHub Release with SNAPORA.apk
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.meta.outputs.tag }}
+          name: SNAPORA ${{ steps.meta.outputs.tag }}
+          body_path: dist/RELEASE_NOTES.md
+          draft: false
+          prerelease: false
+          make_latest: true
+          generate_release_notes: true
+          files: |
+            dist/SNAPORA.apk
+            dist/SNAPORA.aab
+          fail_on_unmatched_files: false

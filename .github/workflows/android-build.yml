@@ -1,0 +1,133 @@
+name: Android CI Build (SNAPORA)
+
+on:
+  push:
+    branches: [ main, master ]
+  pull_request:
+    branches: [ main, master ]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build-and-test:
+    name: Compile, Lint, Test & Build SNAPORA.apk
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Set up Gradle cache
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Ensure gradlew is executable
+        run: chmod +x gradlew
+
+      - name: Generate ephemeral Android debug keystore for CI
+        run: |
+          if [ ! -f debug.keystore ]; then
+            keytool -genkeypair -v \
+              -keystore debug.keystore \
+              -alias androiddebugkey \
+              -keyalg RSA \
+              -keysize 2048 \
+              -validity 10000 \
+              -storepass android \
+              -keypass android \
+              -dname "CN=Android Debug,O=Android,C=US"
+          fi
+
+      - name: Compile Kotlin sources
+        run: ./gradlew :app:compileDebugKotlin --stacktrace --console=plain
+
+      - name: Run Android Lint
+        run: ./gradlew :app:lintDebug --stacktrace --console=plain
+
+      - name: Upload Lint report on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: snapora-lint-report
+          path: app/build/reports/lint-results-debug.*
+          if-no-files-found: ignore
+          retention-days: 7
+
+      - name: Run unit & Robolectric tests
+        run: ./gradlew :app:testDebugUnitTest --stacktrace --console=plain
+
+      - name: Upload test report on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: snapora-test-report
+          path: app/build/reports/tests/testDebugUnitTest/
+          if-no-files-found: ignore
+          retention-days: 7
+
+      - name: Build Debug Testing APK
+        run: ./gradlew :app:assembleDebug --stacktrace --console=plain
+
+      - name: Package and verify SNAPORA.apk
+        run: |
+          set -euo pipefail
+          SRC_APK="app/build/outputs/apk/debug/app-debug.apk"
+          if [ ! -s "$SRC_APK" ]; then
+            echo "::error::Expected debug APK was not generated at $SRC_APK"
+            exit 1
+          fi
+          mkdir -p dist
+          cp "$SRC_APK" dist/SNAPORA.apk
+          if [ ! -s dist/SNAPORA.apk ]; then
+            echo "::error::Failed to copy SNAPORA.apk to dist/"
+            exit 1
+          fi
+          ls -lh dist/SNAPORA.apk
+          sha256sum dist/SNAPORA.apk
+
+      - name: Upload SNAPORA.apk testing artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: SNAPORA-apk
+          path: dist/SNAPORA.apk
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Build signed production APK & AAB (when signing secrets are configured)
+        if: github.event_name != 'pull_request'
+        env:
+          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+          STORE_PASSWORD: ${{ secrets.STORE_PASSWORD }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          if [ -n "$KEYSTORE_BASE64" ] && [ -n "$STORE_PASSWORD" ] && [ -n "$KEY_PASSWORD" ]; then
+            echo "$KEYSTORE_BASE64" | base64 --decode > my-upload-key.jks
+            trap 'rm -f my-upload-key.jks' EXIT
+            KEYSTORE_PATH="$PWD/my-upload-key.jks" ./gradlew :app:assembleRelease :app:bundleRelease --stacktrace --console=plain
+            mkdir -p dist/production
+            cp app/build/outputs/apk/release/app-release.apk dist/production/SNAPORA.apk
+            cp app/build/outputs/bundle/release/app-release.aab dist/production/SNAPORA.aab
+            ls -lh dist/production/
+          else
+            echo "Production signing secrets (KEYSTORE_BASE64, STORE_PASSWORD, KEY_PASSWORD) are not configured; skipping production bundle build."
+          fi
+
+      - name: Upload signed production artifacts (if built)
+        if: github.event_name != 'pull_request'
+        uses: actions/upload-artifact@v4
+        with:
+          name: SNAPORA-production-signed
+          path: dist/production/
+          if-no-files-found: ignore
+          retention-days: 30

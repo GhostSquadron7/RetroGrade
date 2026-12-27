@@ -18,12 +18,13 @@ data class PhotoEntity(
     val originalPath: String,
     val renderedPath: String,
     val caption: String = "",
-    val formatName: String = "CLASSIC_POLAROID",
+    val formatName: String = "SQUARE_INSTANT",
     val frameStyleName: String = "CLASSIC_WHITE",
     val filterName: String = "POLAROID_600",
     val createdAt: Long = System.currentTimeMillis(),
     val updatedAt: Long = System.currentTimeMillis(),
     val isFavorite: Boolean = false,
     val width: Int = 0,
-    val height: Int = 0
+    val height: Int = 0,
+    val editStateJson: String = ""
 )

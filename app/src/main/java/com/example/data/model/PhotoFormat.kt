@@ -15,16 +15,6 @@ enum class PhotoFormat(
     val supportsCaption: Boolean,
     val isStrip: Boolean = false
 ) {
-    CLASSIC_POLAROID(
-        displayName = "Classic Polaroid",
-        shortLabel = "Classic",
-        description = "Iconic square print with wide caption chin",
-        imageAspectRatio = 1f,
-        topBorderFraction = 0.068f,
-        sideBorderFraction = 0.068f,
-        bottomBorderFraction = 0.24f,
-        supportsCaption = true
-    ),
     MINI_POLAROID(
         displayName = "Mini Polaroid",
         shortLabel = "Mini",
@@ -38,11 +28,11 @@ enum class PhotoFormat(
     SQUARE_INSTANT(
         displayName = "Square Instant",
         shortLabel = "Square",
-        description = "Balanced 1:1 instant frame",
+        description = "Balanced 1:1 instant square frame",
         imageAspectRatio = 1f,
-        topBorderFraction = 0.055f,
-        sideBorderFraction = 0.055f,
-        bottomBorderFraction = 0.14f,
+        topBorderFraction = 0.06f,
+        sideBorderFraction = 0.06f,
+        bottomBorderFraction = 0.18f,
         supportsCaption = true
     ),
     VERTICAL_STRIP(
@@ -59,7 +49,7 @@ enum class PhotoFormat(
     STANDARD_PHOTO(
         displayName = "Standard Photograph",
         shortLabel = "Standard",
-        description = "Full-bleed 3:4 classic photograph",
+        description = "Full-bleed 3:4 photograph",
         imageAspectRatio = 0.75f,
         topBorderFraction = 0f,
         sideBorderFraction = 0f,
@@ -68,7 +58,15 @@ enum class PhotoFormat(
     );
 
     companion object {
-        fun fromName(name: String?): PhotoFormat =
-            entries.firstOrNull { it.name == name } ?: CLASSIC_POLAROID
+        val DEFAULT: PhotoFormat = SQUARE_INSTANT
+
+        /**
+         * Resolves a persisted format name safely, migrating legacy "CLASSIC_POLAROID"
+         * selections transparently to [SQUARE_INSTANT].
+         */
+        fun fromName(name: String?): PhotoFormat = when (name) {
+            null, "", "CLASSIC_POLAROID" -> SQUARE_INSTANT
+            else -> entries.firstOrNull { it.name == name } ?: SQUARE_INSTANT
+        }
     }
 }

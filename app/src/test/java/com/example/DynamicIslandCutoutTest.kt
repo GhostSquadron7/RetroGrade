@@ -3,6 +3,7 @@ package com.example
 import android.content.Context
 import android.graphics.Rect
 import androidx.test.core.app.ApplicationProvider
+import com.example.data.model.PhotoFormat
 import com.example.ui.camera.CameraViewModel
 import com.example.ui.camera.CutoutGeometryCalculator
 import com.example.ui.camera.CutoutType
@@ -123,7 +124,26 @@ class DynamicIslandCutoutTest {
         assertFalse(metrics.hasPhysicalCutout)
         val centerDiff = kotlin.math.abs(metrics.expandedCenterXPx - screenW / 2f)
         assertTrue("Fallback pill should be horizontally centered", centerDiff <= 2f)
-        assertTrue("Expanded pill height should stay within 44-58dp range", metrics.expandedHeightPx in (44f * density)..(58f * density))
+        assertTrue("Fallback pill must not overlap status bar", metrics.expandedRectPx.top >= 48)
+        assertTrue("Compact pill width should stay within 132-162dp range", metrics.expandedWidthPx in (132f * density)..(162f * density))
+        assertTrue("Compact pill height should stay within 36-46dp range", metrics.expandedHeightPx in (36f * density)..(46f * density))
+    }
+
+    @Test
+    fun `classic frame is removed and migrated cleanly to Square default`() {
+        assertEquals(
+            listOf(
+                PhotoFormat.MINI_POLAROID,
+                PhotoFormat.SQUARE_INSTANT,
+                PhotoFormat.VERTICAL_STRIP,
+                PhotoFormat.STANDARD_PHOTO
+            ),
+            PhotoFormat.entries
+        )
+        assertEquals(PhotoFormat.SQUARE_INSTANT, PhotoFormat.fromName(null))
+        assertEquals(PhotoFormat.SQUARE_INSTANT, PhotoFormat.fromName("CLASSIC_POLAROID"))
+        assertEquals(PhotoFormat.SQUARE_INSTANT, PhotoFormat.fromName("SQUARE_INSTANT"))
+        assertEquals(PhotoFormat.MINI_POLAROID, PhotoFormat.fromName("MINI_POLAROID"))
     }
 
     @Test

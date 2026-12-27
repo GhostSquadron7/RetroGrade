@@ -145,9 +145,9 @@ fun DynamicIslandPolaroidOverlay(
         stiffness = 320f
     )
 
-    val extraEjectWidthPx = with(density) { 14.dp.toPx() }
-    val captureSqueezePx = with(density) { 6.dp.toPx() }
-    val ejectExtraHeightPx = with(density) { 4.dp.toPx() }
+    val extraEjectWidthPx = with(density) { 10.dp.toPx() }
+    val captureSqueezePx = with(density) { 4.dp.toPx() }
+    val ejectExtraHeightPx = with(density) { 3.dp.toPx() }
     val minSidePadPx = with(density) { 8.dp.toPx() }
 
     val targetWidthPx by transition.animateFloat(
@@ -508,11 +508,11 @@ private fun DynamicIslandCapsuleContent(
         else -> formatLabel.uppercase()
     }
 
-    // Intelligently place left/right wings to leave the physical front camera hole completely unobstructed
+    // Intelligently place compact left/right wings so the physical front camera hole stays unobstructed
     Row(
         modifier = Modifier
             .fillMaxSize()
-            .padding(horizontal = 14.dp),
+            .padding(horizontal = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = when (cutoutType) {
             CutoutType.LEFT_CORNER_PUNCH_HOLE -> Arrangement.End
@@ -524,20 +524,22 @@ private fun DynamicIslandCapsuleContent(
             CutoutType.LEFT_CORNER_PUNCH_HOLE -> {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    horizontalArrangement = Arrangement.spacedBy(5.dp)
                 ) {
                     Icon(
                         imageVector = Icons.Default.CameraAlt,
                         contentDescription = null,
                         tint = PaperIvory.copy(alpha = 0.9f),
-                        modifier = Modifier.size(15.dp)
+                        modifier = Modifier.size(13.dp)
                     )
                     Text(
                         text = statusText,
                         fontFamily = JetBrainsMonoFamily,
-                        fontSize = 10.sp,
+                        fontSize = 9.sp,
                         fontWeight = FontWeight.Medium,
-                        color = PaperIvory
+                        color = PaperIvory,
+                        maxLines = 1,
+                        softWrap = false
                     )
                     DynamicIslandLedDot(color = ledColor, pulseEnabled = pulseEnabled)
                 }
@@ -546,21 +548,23 @@ private fun DynamicIslandCapsuleContent(
             CutoutType.RIGHT_CORNER_PUNCH_HOLE -> {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    horizontalArrangement = Arrangement.spacedBy(5.dp)
                 ) {
                     DynamicIslandLedDot(color = ledColor, pulseEnabled = pulseEnabled)
                     Icon(
                         imageVector = Icons.Default.CameraAlt,
                         contentDescription = null,
                         tint = PaperIvory.copy(alpha = 0.9f),
-                        modifier = Modifier.size(15.dp)
+                        modifier = Modifier.size(13.dp)
                     )
                     Text(
                         text = statusText,
                         fontFamily = JetBrainsMonoFamily,
-                        fontSize = 10.sp,
+                        fontSize = 9.sp,
                         fontWeight = FontWeight.Medium,
-                        color = PaperIvory
+                        color = PaperIvory,
+                        maxLines = 1,
+                        softWrap = false
                     )
                 }
             }
@@ -568,31 +572,33 @@ private fun DynamicIslandCapsuleContent(
             else -> {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
                     Icon(
                         imageVector = Icons.Default.CameraAlt,
                         contentDescription = null,
                         tint = PaperIvory.copy(alpha = 0.92f),
-                        modifier = Modifier.size(15.dp)
+                        modifier = Modifier.size(13.dp)
                     )
-                    Row(horizontalArrangement = Arrangement.spacedBy(2.dp)) {
-                        Box(modifier = Modifier.size(3.5.dp).clip(CircleShape).background(TerracottaCoral))
-                        Box(modifier = Modifier.size(3.5.dp).clip(CircleShape).background(MustardGold))
-                        Box(modifier = Modifier.size(3.5.dp).clip(CircleShape).background(DustyBlue))
+                    Row(horizontalArrangement = Arrangement.spacedBy(1.5.dp)) {
+                        Box(modifier = Modifier.size(3.dp).clip(CircleShape).background(TerracottaCoral))
+                        Box(modifier = Modifier.size(3.dp).clip(CircleShape).background(MustardGold))
+                        Box(modifier = Modifier.size(3.dp).clip(CircleShape).background(DustyBlue))
                     }
                 }
 
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
                     Text(
                         text = statusText,
                         fontFamily = JetBrainsMonoFamily,
-                        fontSize = 10.sp,
+                        fontSize = 9.sp,
                         fontWeight = FontWeight.Medium,
-                        color = PaperIvory.copy(alpha = 0.92f)
+                        color = PaperIvory.copy(alpha = 0.92f),
+                        maxLines = 1,
+                        softWrap = false
                     )
                     DynamicIslandLedDot(color = ledColor, pulseEnabled = pulseEnabled)
                 }
@@ -613,7 +619,7 @@ private fun DynamicIslandLedDot(
     if (!pulseEnabled) {
         Box(
             modifier = Modifier
-                .size(7.dp)
+                .size(6.dp)
                 .clip(CircleShape)
                 .background(color)
         )
@@ -632,7 +638,7 @@ private fun DynamicIslandLedDot(
     )
     Box(
         modifier = Modifier
-            .size(7.dp)
+            .size(6.dp)
             .graphicsLayer { alpha = ledAlpha.value }
             .clip(CircleShape)
             .background(color)
@@ -662,7 +668,6 @@ private fun EjectingPolaroidCard(
     }
 
     val photoAspect = when (format) {
-        PhotoFormat.CLASSIC_POLAROID,
         PhotoFormat.SQUARE_INSTANT -> 1f
         PhotoFormat.MINI_POLAROID,
         PhotoFormat.STANDARD_PHOTO -> 0.75f

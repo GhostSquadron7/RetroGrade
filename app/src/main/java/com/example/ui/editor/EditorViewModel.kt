@@ -8,6 +8,8 @@ import androidx.lifecycle.viewModelScope
 import com.example.audio.SoundAndHapticsEngine
 import com.example.data.local.PhotoEntity
 import com.example.data.local.PhotoRepository
+import com.example.data.local.SettingsRepository
+import com.example.data.local.UserSettings
 import com.example.data.model.BrushStroke
 import com.example.data.model.CropPreset
 import com.example.data.model.FilmFilter
@@ -18,19 +20,25 @@ import com.example.data.model.PolaroidFrameStyle
 import com.example.data.model.StickerOverlay
 import com.example.data.model.TextOverlay
 import com.example.imaging.PolaroidImageProcessor
+import com.example.imaging.PresetThumbnailCache
 import com.example.performance.EffectivePerformanceProfile
 import com.example.performance.PerformanceConfig
 import com.example.performance.PerformanceManager
+import com.example.preset.FilmPreset
+import com.example.preset.PresetCategory
+import com.example.preset.PresetRegistry
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 
 enum class EditorTab(val label: String) {
-    FILTERS("Filters"),
+    FILTERS("Presets"),
     ADJUST("Adjust"),
     FRAMES("Frames"),
     CROP("Crop"),
@@ -44,7 +52,12 @@ data class EditorUiState(
     val photo: PhotoEntity? = null,
     val editState: PhotoEditState = PhotoEditState(),
     val previewBitmap: Bitmap? = null,
+    val originalCompareBitmap: Bitmap? = null,
+    val editorThumbBase: Bitmap? = null,
+    val isComparingOriginal: Boolean = false,
     val activeTab: EditorTab = EditorTab.FILTERS,
+    val activePresetCategory: PresetCategory = PresetCategory.ALL,
+    val presetSearchQuery: String = "",
     val selectedBrushColorArgb: Int = 0xFFFCFBF8.toInt(),
     val selectedBrushWidthFraction: Float = 0.014f,
     val activeStroke: BrushStroke? = null,
@@ -62,16 +75,25 @@ class EditorViewModel(
     private val photoRepository: PhotoRepository,
     private val imageProcessor: PolaroidImageProcessor,
     val soundAndHaptics: SoundAndHapticsEngine,
-    private val performanceManager: PerformanceManager? = null
+    private val performanceManager: PerformanceManager? = null,
+    private val settingsRepository: SettingsRepository? = null,
+    private val presetThumbnailCache: PresetThumbnailCache? = null
 ) : ViewModel() {
 
     val performanceConfig: StateFlow<PerformanceConfig> =
         performanceManager?.config ?: MutableStateFlow(PerformanceConfig()).asStateFlow()
 
+    val settings: StateFlow<UserSettings> = settingsRepository?.settingsFlow?.stateIn(
+        scope = viewModelScope,
+        started = SharingStarted.WhileSubscribed(5000),
+        initialValue = UserSettings()
+    ) ?: MutableStateFlow(UserSettings()).asStateFlow()
+
     private val _uiState = MutableStateFlow(EditorUiState())
     val uiState: StateFlow<EditorUiState> = _uiState.asStateFlow()
 
     private var sourcePreviewBitmap: Bitmap? = null
+    private var lastGeometryKey: String? = null
     private val undoStack = ArrayDeque<PhotoEditState>()
     private val redoStack = ArrayDeque<PhotoEditState>()
     private var renderJob: Job? = null
@@ -111,16 +133,19 @@ class EditorViewModel(
             }
 
             sourcePreviewBitmap = decoded
-            val initialEdit = PhotoEditState(
-                filter = FilmFilter.fromName(entity.filterName),
-                format = PhotoFormat.fromName(entity.formatName),
-                frameStyle = PolaroidFrameStyle.fromName(entity.frameStyleName),
-                caption = entity.caption
+            val thumbBase = presetThumbnailCache?.createCompactThumbBase(decoded, targetSize = 112)
+            val initialEdit = PhotoEditState.fromJsonOrDefaults(
+                json = entity.editStateJson,
+                fallbackFilterName = entity.filterName,
+                fallbackFormatName = entity.formatName,
+                fallbackFrameName = entity.frameStyleName,
+                fallbackCaption = entity.caption
             )
             _uiState.update {
                 it.copy(
                     photo = entity,
                     editState = initialEdit,
+                    editorThumbBase = thumbBase,
                     isLoading = false
                 )
             }
@@ -170,7 +195,7 @@ class EditorViewModel(
 
     /**
      * Used during continuous slider drags so we update live without flooding the undo stack,
-     * then call snapshotBeforeSliderDrag() when a slider session starts.
+     * then call finishAdjustmentDrag() when the drag completes.
      */
     private var sliderBaselinePushed = false
 
@@ -243,7 +268,45 @@ class EditorViewModel(
 
     fun selectFilter(filter: FilmFilter) {
         soundAndHaptics.playButtonTap()
-        commitEdit { it.copy(filter = filter) }
+        commitEdit { it.copy(filter = filter, presetId = "") }
+    }
+
+    fun selectPreset(preset: FilmPreset) {
+        soundAndHaptics.playButtonTap()
+        commitEdit {
+            it.copy(
+                presetId = preset.id,
+                filter = preset.legacyFilter,
+                presetIntensity = if (preset.isNatural) 1f else it.presetIntensity.coerceIn(0f, 1f)
+            )
+        }
+        settingsRepository?.let { repo ->
+            viewModelScope.launch {
+                repo.recordRecentPreset(preset.id)
+            }
+        }
+    }
+
+    fun selectPresetCategory(category: PresetCategory) {
+        soundAndHaptics.playButtonTap()
+        _uiState.update { it.copy(activePresetCategory = category) }
+    }
+
+    fun updatePresetSearchQuery(query: String) {
+        _uiState.update { it.copy(presetSearchQuery = query) }
+    }
+
+    fun toggleFavoritePreset(presetId: String) {
+        soundAndHaptics.playButtonTap()
+        settingsRepository?.let { repo ->
+            viewModelScope.launch {
+                repo.toggleFavoritePreset(presetId)
+            }
+        }
+    }
+
+    fun setComparingOriginal(comparing: Boolean) {
+        _uiState.update { it.copy(isComparingOriginal = comparing) }
     }
 
     fun selectFormat(format: PhotoFormat) {
@@ -278,13 +341,18 @@ class EditorViewModel(
         soundAndHaptics.playButtonTap()
         commitEdit {
             it.copy(
+                exposure = 0f,
                 brightness = 0f,
                 contrast = 1f,
                 saturation = 1f,
-                exposure = 0f,
                 temperature = 0f,
-                grain = 0.12f,
-                vignette = 0.15f
+                tint = 0f,
+                highlights = 0f,
+                shadows = 0f,
+                fade = 0f,
+                grain = 0f,
+                vignette = 0f,
+                sharpness = 0f
             )
         }
     }
@@ -470,7 +538,33 @@ class EditorViewModel(
                 timestampMs = createdAt,
                 includeOverlays = false // Overlays are rendered interactively in Compose above the photo
             )
-            _uiState.update { it.copy(previewBitmap = rendered) }
+
+            val geometryKey = "${state.format.name}_${state.cropPreset.name}_${state.rotationDegrees}"
+            val updatedOriginalCompare = if (geometryKey != lastGeometryKey || _uiState.value.originalCompareBitmap == null) {
+                lastGeometryKey = geometryKey
+                imageProcessor.renderEditedPhotoWindow(
+                    source = source,
+                    editState = PhotoEditState(
+                        filter = FilmFilter.ORIGINAL,
+                        presetId = FilmPreset.NATURAL_ID,
+                        format = state.format,
+                        cropPreset = state.cropPreset,
+                        rotationDegrees = state.rotationDegrees,
+                        showDateStamp = false
+                    ),
+                    timestampMs = createdAt,
+                    includeOverlays = false
+                )
+            } else {
+                _uiState.value.originalCompareBitmap
+            }
+
+            _uiState.update {
+                it.copy(
+                    previewBitmap = rendered,
+                    originalCompareBitmap = updatedOriginalCompare
+                )
+            }
         }
     }
 
@@ -479,6 +573,7 @@ class EditorViewModel(
         renderJob?.cancel()
         sourcePreviewBitmap?.recycle()
         sourcePreviewBitmap = null
+        _uiState.value.editorThumbBase?.takeIf { !it.isRecycled }?.recycle()
     }
 
     companion object {
@@ -487,7 +582,9 @@ class EditorViewModel(
             photoRepository: PhotoRepository,
             imageProcessor: PolaroidImageProcessor,
             soundAndHaptics: SoundAndHapticsEngine,
-            performanceManager: PerformanceManager? = null
+            performanceManager: PerformanceManager? = null,
+            settingsRepository: SettingsRepository? = null,
+            presetThumbnailCache: PresetThumbnailCache? = null
         ): ViewModelProvider.Factory = object : ViewModelProvider.Factory {
             @Suppress("UNCHECKED_CAST")
             override fun <T : ViewModel> create(modelClass: Class<T>): T {
@@ -496,7 +593,9 @@ class EditorViewModel(
                     photoRepository = photoRepository,
                     imageProcessor = imageProcessor,
                     soundAndHaptics = soundAndHaptics,
-                    performanceManager = performanceManager
+                    performanceManager = performanceManager,
+                    settingsRepository = settingsRepository,
+                    presetThumbnailCache = presetThumbnailCache
                 ) as T
             }
         }

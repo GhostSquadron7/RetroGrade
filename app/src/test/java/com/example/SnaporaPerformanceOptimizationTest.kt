@@ -206,7 +206,7 @@ class SnaporaPerformanceOptimizationTest {
                     source = previewSrc,
                     editState = PhotoEditState(
                         filter = filter,
-                        format = PhotoFormat.CLASSIC_POLAROID,
+                        format = PhotoFormat.SQUARE_INSTANT,
                         grain = 0.25f,
                         vignette = 0.22f
                     ),
@@ -252,7 +252,7 @@ class SnaporaPerformanceOptimizationTest {
                         originalPath = "/tmp/orig_$i.jpg",
                         renderedPath = "/tmp/print_$i.jpg",
                         caption = "Memory #$i",
-                        formatName = PhotoFormat.CLASSIC_POLAROID.name,
+                        formatName = PhotoFormat.SQUARE_INSTANT.name,
                         frameStyleName = PolaroidFrameStyle.CLASSIC_WHITE.name,
                         filterName = FilmFilter.POLAROID_600.name,
                         isFavorite = i % 5 == 0,
@@ -308,7 +308,7 @@ class SnaporaPerformanceOptimizationTest {
                     originalPath = keptOrig.absolutePath,
                     renderedPath = keptPrint.absolutePath,
                     caption = "Referenced",
-                    formatName = PhotoFormat.CLASSIC_POLAROID.name,
+                    formatName = PhotoFormat.SQUARE_INSTANT.name,
                     frameStyleName = PolaroidFrameStyle.CLASSIC_WHITE.name,
                     filterName = FilmFilter.POLAROID_600.name,
                     createdAt = System.currentTimeMillis(),

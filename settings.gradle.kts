@@ -22,6 +22,6 @@ dependencyResolutionManagement {
   }
 }
 
-rootProject.name = "Snapora"
+rootProject.name = "RetroGrade"
 
 include(":app")

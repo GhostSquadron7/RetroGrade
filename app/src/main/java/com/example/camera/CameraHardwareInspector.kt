@@ -78,7 +78,8 @@ object CameraHardwareInspector {
         brand = Build.BRAND,
         device = Build.DEVICE,
         product = Build.PRODUCT,
-        hardware = Build.HARDWARE
+        hardware = Build.HARDWARE,
+        board = Build.BOARD
     )
 
     internal fun isEmulatorBuild(
@@ -88,7 +89,8 @@ object CameraHardwareInspector {
         brand: String,
         device: String,
         product: String,
-        hardware: String
+        hardware: String,
+        board: String = ""
     ): Boolean {
         val fp = fingerprint.lowercase()
         val mdl = model.lowercase()
@@ -97,20 +99,38 @@ object CameraHardwareInspector {
         val dev = device.lowercase()
         val prod = product.lowercase()
         val hw = hardware.lowercase()
+        val brd = board.lowercase()
 
         return fp.startsWith("generic") ||
             fp.startsWith("unknown") ||
             fp.contains("emulator") ||
+            fp.contains("aosp_cf") ||
+            fp.contains("cuttlefish") ||
             mdl.contains("google_sdk") ||
             mdl.contains("emulator") ||
             mdl.contains("android sdk built for") ||
+            mdl.contains("cuttlefish") ||
+            mdl.contains("sdk_gphone") ||
             mfg.contains("genymotion") ||
             (br.startsWith("generic") && dev.startsWith("generic")) ||
+            dev.startsWith("vsoc_") ||
+            dev.startsWith("emu64") ||
+            dev.contains("emulator") ||
             prod.contains("sdk_gphone") ||
+            prod.contains("sdk_phone") ||
+            prod.contains("google_atd") ||
+            prod.contains("aosp_atd") ||
+            prod.contains("aosp_cf_") ||
+            prod.startsWith("cf_") ||
             prod.contains("emulator") ||
             prod.contains("vbox86p") ||
             hw.contains("goldfish") ||
-            hw.contains("ranchu")
+            hw.contains("ranchu") ||
+            hw.contains("cutf") ||
+            hw.contains("qemu") ||
+            brd.contains("goldfish") ||
+            brd.contains("ranchu") ||
+            brd.contains("cutf")
     }
 
     /**

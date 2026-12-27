@@ -137,7 +137,7 @@ class GalleryViewModel(
             val result = photoRepository.exportToAndroidGallery(photo)
             result.onSuccess {
                 soundAndHaptics.playDevelopComplete()
-                statusMessageFlow.value = "Saved to Android Gallery (Pictures/Snapora)"
+                statusMessageFlow.value = "Saved to Android Gallery (Pictures/RetroGrade)"
             }.onFailure { err ->
                 statusMessageFlow.value = "Export failed: ${err.message ?: "check storage space"}"
             }

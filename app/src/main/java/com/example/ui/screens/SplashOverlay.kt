@@ -140,10 +140,12 @@ fun AnimatedSplashOverlay(
                     modifier = Modifier.graphicsLayer { alpha = textAlpha.value }
                 ) {
                     Text(
-                        text = "SNAPORA",
+                        text = "RetroGrade",
                         fontFamily = PlayfairDisplayFamily,
                         fontSize = 32.sp,
-                        letterSpacing = 4.sp,
+                        letterSpacing = 2.sp,
+                        maxLines = 1,
+                        softWrap = false,
                         color = EspressoCharcoal
                     )
                     Spacer(modifier = Modifier.height(8.dp))

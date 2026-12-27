@@ -21,6 +21,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
@@ -29,7 +30,7 @@ import java.io.File
 @Stable
 data class DevelopUiState(
     val capturePath: String = "",
-    val format: PhotoFormat = PhotoFormat.CLASSIC_POLAROID,
+    val format: PhotoFormat = PhotoFormat.SQUARE_INSTANT,
     val filter: FilmFilter = FilmFilter.POLAROID_600,
     val frameStyle: PolaroidFrameStyle = PolaroidFrameStyle.CLASSIC_WHITE,
     val previewBitmap: Bitmap? = null,
@@ -74,12 +75,18 @@ class DevelopViewModel(
 
     private fun loadPreviewBitmap() {
         viewModelScope.launch {
+            if (!photoRepository.isAllowedCapturePath(capturePath)) {
+                _uiState.update { it.copy(errorMessage = "Invalid or inaccessible photo path.") }
+                return@launch
+            }
             val perf = performanceManager?.current ?: PerformanceConfig()
             val previewConfig = if (perf.effectiveProfile == EffectivePerformanceProfile.LOW_MEMORY) {
                 Bitmap.Config.RGB_565
             } else {
                 Bitmap.Config.ARGB_8888
             }
+            val currentSettings = runCatching { settingsRepository.settingsFlow.first() }
+                .getOrElse { settings.value }
             val decoded = imageProcessor.decodeBitmapSafely(
                 path = capturePath,
                 maxDimension = perf.ejectionPreviewMaxDim,
@@ -89,17 +96,25 @@ class DevelopViewModel(
                 _uiState.update { it.copy(errorMessage = "Could not load captured photo.") }
                 return@launch
             }
-            val graded = imageProcessor.renderEditedPhotoWindow(
-                source = decoded,
-                editState = PhotoEditState(
-                    filter = initialFilter,
-                    format = initialFormat,
-                    showDateStamp = settings.value.showDateStamp
-                ),
-                includeOverlays = false
-            )
-            decoded.recycle()
-            _uiState.update { it.copy(previewBitmap = graded) }
+            val graded = try {
+                imageProcessor.renderEditedPhotoWindow(
+                    source = decoded,
+                    editState = PhotoEditState(
+                        filter = initialFilter,
+                        format = initialFormat,
+                        showDateStamp = currentSettings.showDateStamp
+                    ),
+                    includeOverlays = false
+                )
+            } catch (_: Throwable) {
+                _uiState.update { it.copy(errorMessage = "Failed to develop photo preview.") }
+                null
+            } finally {
+                if (!decoded.isRecycled) decoded.recycle()
+            }
+            if (graded != null) {
+                _uiState.update { it.copy(previewBitmap = graded) }
+            }
         }
     }
 
@@ -135,9 +150,14 @@ class DevelopViewModel(
     fun saveAndFinish(openEditor: Boolean, onSaved: (Long, Boolean) -> Unit) {
         if (_uiState.value.isSaving) return
         viewModelScope.launch {
+            if (!photoRepository.isAllowedCapturePath(capturePath)) {
+                _uiState.update { it.copy(errorMessage = "Invalid or inaccessible photo path.") }
+                return@launch
+            }
             _uiState.update { it.copy(isSaving = true, errorMessage = null) }
             val state = _uiState.value
-            val currentSettings = settings.value
+            val currentSettings = runCatching { settingsRepository.settingsFlow.first() }
+                .getOrElse { settings.value }
             val result = photoRepository.saveCapturedPhoto(
                 originalFile = File(capturePath),
                 format = state.format,

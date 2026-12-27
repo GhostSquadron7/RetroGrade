@@ -13,6 +13,14 @@ import com.example.audio.SoundAndHapticsEngine
 import com.example.camera.CameraDeviceDescriptor
 import com.example.camera.CameraFacingKind
 import com.example.camera.CameraHardwareInspector
+import com.example.camera.CameraHardwareStateStore
+import com.example.camera.DeviceHardwareProfile
+import com.example.camera.EmulatorDemoLens
+import com.example.camera.EmulatorDemoLensRegistry
+import com.example.camera.LensDisplayMode
+import com.example.camera.LensVerificationState
+import com.example.camera.ManualCameraControls
+import com.example.camera.PhysicalCameraLens
 import com.example.data.local.PhotoEntity
 import com.example.data.local.PhotoRepository
 import com.example.data.local.SettingsRepository
@@ -25,6 +33,9 @@ import com.example.imaging.PolaroidImageProcessor
 import com.example.performance.EffectivePerformanceProfile
 import com.example.performance.PerformanceConfig
 import com.example.performance.PerformanceManager
+import com.example.preset.FilmPreset
+import com.example.preset.PresetCategory
+import com.example.preset.PresetRegistry
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -64,30 +75,127 @@ data class CameraUiState(
     val minExposureIndex: Int = 0,
     val maxExposureIndex: Int = 0,
     val exposureStepEv: Float = 0.5f,
-    val selectedFormat: PhotoFormat = PhotoFormat.CLASSIC_POLAROID,
+    val selectedFormat: PhotoFormat = PhotoFormat.SQUARE_INSTANT,
     val selectedFilter: FilmFilter = FilmFilter.POLAROID_600,
+    val selectedPresetId: String = PresetRegistry.defaultCameraPreset.id,
+    val activePresetCategory: PresetCategory = PresetCategory.ALL,
+    val presetSearchQuery: String = "",
     val isCapturing: Boolean = false,
     val cameraUnavailableError: String? = null,
     val statusBanner: String? = null,
-    val hasFormatBeenManuallyChanged: Boolean = false
+    val hasFormatBeenManuallyChanged: Boolean = false,
+    val hasPresetBeenManuallyChanged: Boolean = false,
+    // Universal Native Hardware Camera2 & Optical Lens Switching Engine state
+    val hardwareProfile: DeviceHardwareProfile? = null,
+    val activePhysicalLens: PhysicalCameraLens? = null,
+    val restrictedLensIds: Set<String> = emptySet(),
+    val verificationState: LensVerificationState = LensVerificationState(),
+    val lensDisplayMode: LensDisplayMode = LensDisplayMode.MAGNIFICATION,
+    val isSwitchingLens: Boolean = false,
+    val showProControls: Boolean = false,
+    val manualControls: ManualCameraControls = ManualCameraControls(),
+    // Developer-only Emulator Lens Selector Demonstration state (NEVER active on physical phones or release builds)
+    val emulatorLensDemoSettingEnabled: Boolean = true,
+    val selectedEmulatorDemoLensId: String = EmulatorDemoLensRegistry.defaultLens.id
 ) {
+    val selectedPreset: FilmPreset
+        get() = PresetRegistry.findById(selectedPresetId)
+
+    /**
+     * Strictly true ONLY when running a debug build inside an Android Emulator AND the developer
+     * demonstration toggle is enabled. Always false on physical smartphones and in release builds.
+     */
+    val isEmulatorLensDemoActive: Boolean
+        get() = EmulatorDemoLensRegistry.isDemoModeAllowed(
+            isDebugBuild = BuildConfig.DEBUG,
+            isEmulator = hardwareProfile?.isEmulator == true,
+            settingEnabled = emulatorLensDemoSettingEnabled
+        )
+
+    val selectedEmulatorDemoLens: EmulatorDemoLens
+        get() = EmulatorDemoLensRegistry.findById(selectedEmulatorDemoLensId)
+
+    val activeFacingKind: CameraFacingKind
+        get() = activePhysicalLens?.facing
+            ?: activeCamera?.facing
+            ?: if (lensFacing == CameraSelector.LENS_FACING_FRONT) CameraFacingKind.FRONT else CameraFacingKind.BACK
+
+    /**
+     * Strictly verified native physical lenses for the currently active camera facing,
+     * excluding any sensors that were rejected or silently fell back at runtime.
+     */
+    val visibleOpticalLenses: List<PhysicalCameraLens>
+        get() {
+            val profile = hardwareProfile ?: return emptyList()
+            return profile.verifiedLensesForFacing(activeFacingKind)
+                .filter { it.id !in restrictedLensIds }
+        }
+
+    val hasProCapabilities: Boolean
+        get() {
+            val caps = activePhysicalLens?.capabilities ?: return false
+            return caps.supportsExposureCompensation ||
+                caps.supportsManualSensor ||
+                caps.supportsManualFocus ||
+                caps.supportedAwbModes.size > 1 ||
+                caps.supportsOis ||
+                caps.supportsRawDng ||
+                caps.supportsHeif ||
+                caps.supportsUltraHighResolution
+        }
+
     val supportsExposureCompensation: Boolean
-        get() = maxExposureIndex > minExposureIndex
+        get() = activePhysicalLens?.capabilities?.supportsExposureCompensation
+            ?: (maxExposureIndex > minExposureIndex)
+
     val isFrontCamera: Boolean
-        get() = activeCamera?.facing == CameraFacingKind.FRONT ||
-            (activeCamera == null && lensFacing == CameraSelector.LENS_FACING_FRONT)
+        get() = activePhysicalLens?.facing == CameraFacingKind.FRONT ||
+            activeCamera?.facing == CameraFacingKind.FRONT ||
+            (activePhysicalLens == null && activeCamera == null && lensFacing == CameraSelector.LENS_FACING_FRONT)
+
     val supportsSelfieMirror: Boolean
         get() = activeCamera?.supportsSelfieMirror ?: isFrontCamera
+
+    /**
+     * Hardware-Only Optical Zoom Policy:
+     * When running on the Native Hardware Camera2 engine, continuous zoom is enabled ONLY
+     * for genuine variable-focal-length optical lenses (never digital zoom).
+     */
     val supportsZoom: Boolean
-        get() = activeCamera?.supportsZoom ?: (maxZoomRatio > minZoomRatio + 0.05f)
+        get() = if (hardwareProfile != null) {
+            activePhysicalLens?.isVariableOpticalZoom == true
+        } else {
+            activeCamera?.supportsZoom ?: (maxZoomRatio > minZoomRatio + 0.05f)
+        }
+
     val hasHardwareFlash: Boolean
-        get() = activeCamera?.hasFlashUnit ?: (lensFacing == CameraSelector.LENS_FACING_BACK)
+        get() = activePhysicalLens?.capabilities?.hasFlashUnit
+            ?: activeCamera?.hasFlashUnit
+            ?: (lensFacing == CameraSelector.LENS_FACING_BACK)
+
     val supportsTapToFocus: Boolean
-        get() = activeCamera?.supportsTapToFocus ?: true
+        get() = activePhysicalLens?.capabilities?.supportsTapToFocus
+            ?: activeCamera?.supportsTapToFocus
+            ?: true
+
     val canSwitchCameras: Boolean
-        get() = availableCameras.size > 1
+        get() {
+            val profile = hardwareProfile
+            if (profile != null) {
+                val distinctFacings = buildSet {
+                    if (profile.verifiedRearLenses.any { it.id !in restrictedLensIds }) add(CameraFacingKind.BACK)
+                    if (profile.verifiedFrontLenses.any { it.id !in restrictedLensIds }) add(CameraFacingKind.FRONT)
+                    if (profile.verifiedExternalLenses.any { it.id !in restrictedLensIds }) add(CameraFacingKind.EXTERNAL)
+                }
+                if (distinctFacings.size > 1) return true
+            }
+            return availableCameras.size > 1
+        }
+
     val isUsingEmulatorWebcam: Boolean
-        get() = activeCamera?.isEmulatorWebcam == true
+        get() = (hardwareProfile?.isEmulator == true && activePhysicalLens != null) ||
+            activeCamera?.isEmulatorWebcam == true
+
     val isTimerCountingDown: Boolean
         get() = timerCountdownSeconds > 0
 }
@@ -97,7 +205,8 @@ class CameraViewModel(
     private val settingsRepository: SettingsRepository,
     private val imageProcessor: PolaroidImageProcessor,
     val soundAndHaptics: SoundAndHapticsEngine,
-    private val performanceManager: PerformanceManager? = null
+    private val performanceManager: PerformanceManager? = null,
+    private val hardwareStateStore: CameraHardwareStateStore? = null
 ) : ViewModel() {
 
     private val _uiState = MutableStateFlow(CameraUiState())
@@ -137,6 +246,11 @@ class CameraViewModel(
                     } else {
                         state.selectedFormat
                     }
+                    val nextPreset = if (!state.hasPresetBeenManuallyChanged) {
+                        PresetRegistry.findById(userSettings.selectedCameraPresetId)
+                    } else {
+                        PresetRegistry.findById(state.selectedPresetId)
+                    }
                     val nextPreferredId = if (BuildConfig.DEBUG && userSettings.cameraTestingModeEnabled) {
                         userSettings.selectedTestCameraId
                     } else if (BuildConfig.DEBUG && !userSettings.cameraTestingModeEnabled && state.preferredCameraId != null) {
@@ -147,7 +261,11 @@ class CameraViewModel(
                     }
                     state.copy(
                         selectedFormat = nextFormat,
-                        preferredCameraId = nextPreferredId
+                        selectedPresetId = nextPreset.id,
+                        selectedFilter = nextPreset.legacyFilter,
+                        preferredCameraId = nextPreferredId,
+                        lensDisplayMode = userSettings.lensDisplayMode,
+                        emulatorLensDemoSettingEnabled = userSettings.emulatorLensDemoEnabled
                     )
                 }
             }
@@ -164,7 +282,8 @@ class CameraViewModel(
                 it.copy(
                     stage = DynamicIslandStage.EXPANDED,
                     format = _uiState.value.selectedFormat,
-                    filter = _uiState.value.selectedFilter
+                    filter = _uiState.value.selectedFilter,
+                    presetId = _uiState.value.selectedPresetId
                 )
             }
         } else if (current.stage == DynamicIslandStage.DEVELOPING && current.developProgress < 1f) {
@@ -192,7 +311,12 @@ class CameraViewModel(
     fun onCameraScreenDisposed() {
         developLoopJob?.cancel()
         developLoopJob = null
-        if (_dynamicIsland.value.stage == DynamicIslandStage.EXPANDED) {
+        if (_uiState.value.isCapturing || _uiState.value.timerCountdownSeconds > 0) {
+            _uiState.update { it.copy(isCapturing = false, timerCountdownSeconds = 0) }
+        }
+        if (_dynamicIsland.value.stage == DynamicIslandStage.EXPANDED ||
+            _dynamicIsland.value.stage == DynamicIslandStage.CAPTURING
+        ) {
             _dynamicIsland.update { it.copy(stage = DynamicIslandStage.CLOSED) }
         }
     }
@@ -203,7 +327,8 @@ class CameraViewModel(
      */
     fun tryStartShutterCapture(): Boolean {
         val current = _dynamicIsland.value
-        if (_uiState.value.isCapturing || current.isBusyWithCapture || current.isPrintOverlayActive) {
+        val state = _uiState.value
+        if (state.isCapturing || state.isSwitchingLens || current.isBusyWithCapture || current.isPrintOverlayActive) {
             return false
         }
         _uiState.update { it.copy(isCapturing = true) }
@@ -212,6 +337,7 @@ class CameraViewModel(
                 stage = DynamicIslandStage.CAPTURING,
                 format = _uiState.value.selectedFormat,
                 filter = _uiState.value.selectedFilter,
+                presetId = _uiState.value.selectedPresetId,
                 errorMessage = null
             )
         }
@@ -224,7 +350,8 @@ class CameraViewModel(
      */
     fun onRealCaptureSaved(captureFile: File) {
         val chosenFormat = _uiState.value.selectedFormat
-        val chosenFilter = _uiState.value.selectedFilter
+        val chosenPreset = _uiState.value.selectedPreset
+        val chosenFilter = chosenPreset.legacyFilter
         val showDateStamp = settings.value.showDateStamp
 
         viewModelScope.launch {
@@ -234,11 +361,13 @@ class CameraViewModel(
             } else {
                 Bitmap.Config.ARGB_8888
             }
-            val decoded = imageProcessor.decodeBitmapSafely(
-                path = captureFile.absolutePath,
-                maxDimension = perf.ejectionPreviewMaxDim,
-                preferredConfig = decodeConfig
-            )
+            val decoded = runCatching {
+                imageProcessor.decodeBitmapSafely(
+                    path = captureFile.absolutePath,
+                    maxDimension = perf.ejectionPreviewMaxDim,
+                    preferredConfig = decodeConfig
+                )
+            }.getOrNull()
             if (decoded == null) {
                 captureFile.delete()
                 onCaptureFailed("Could not decode captured photograph.")
@@ -250,11 +379,16 @@ class CameraViewModel(
                     source = decoded,
                     editState = PhotoEditState(
                         filter = chosenFilter,
+                        presetId = chosenPreset.id,
                         format = chosenFormat,
                         showDateStamp = showDateStamp
                     ),
                     includeOverlays = false
                 )
+            } catch (t: Throwable) {
+                captureFile.delete()
+                onCaptureFailed("Unable to process captured photo: ${t.localizedMessage ?: "memory limit reached"}")
+                return@launch
             } finally {
                 if (!decoded.isRecycled) decoded.recycle()
             }
@@ -265,6 +399,7 @@ class CameraViewModel(
                 capturePath = captureFile.absolutePath,
                 format = chosenFormat,
                 filter = chosenFilter,
+                presetId = chosenPreset.id,
                 frameStyle = PolaroidFrameStyle.CLASSIC_WHITE,
                 previewBitmap = gradedPreview,
                 caption = "",
@@ -387,6 +522,7 @@ class CameraViewModel(
             // Re-render if user updated caption after initial save
             val editState = PhotoEditState(
                 filter = session.filter,
+                presetId = session.presetId,
                 format = session.format,
                 frameStyle = session.frameStyle,
                 caption = session.caption,
@@ -402,7 +538,8 @@ class CameraViewModel(
             frameStyle = session.frameStyle,
             caption = session.caption,
             showDateStamp = currentSettings.showDateStamp,
-            autoExportToGallery = currentSettings.autoSaveToDeviceGallery
+            autoExportToGallery = currentSettings.autoSaveToDeviceGallery,
+            presetId = session.presetId
         )
         result.onSuccess { entity ->
             _dynamicIsland.update { it.copy(savedPhotoId = entity.id) }
@@ -488,7 +625,8 @@ class CameraViewModel(
         _dynamicIsland.value = DynamicIslandSession(
             stage = DynamicIslandStage.EXPANDED,
             format = _uiState.value.selectedFormat,
-            filter = _uiState.value.selectedFilter
+            filter = _uiState.value.selectedFilter,
+            presetId = _uiState.value.selectedPresetId
         )
 
         if (discardUnsavedFile && oldPath.isNotBlank()) {
@@ -517,10 +655,67 @@ class CameraViewModel(
     }
 
     fun selectFilter(filter: FilmFilter) {
+        selectPreset(PresetRegistry.fromLegacyFilter(filter))
+    }
+
+    fun selectPreset(preset: FilmPreset) {
         soundAndHaptics.playButtonTap()
-        _uiState.update { it.copy(selectedFilter = filter) }
+        _uiState.update {
+            it.copy(
+                selectedPresetId = preset.id,
+                selectedFilter = preset.legacyFilter,
+                hasPresetBeenManuallyChanged = true
+            )
+        }
         _dynamicIsland.update {
-            if (!it.isPrintOverlayActive) it.copy(filter = filter) else it
+            if (!it.isPrintOverlayActive) {
+                it.copy(filter = preset.legacyFilter, presetId = preset.id)
+            } else it
+        }
+        viewModelScope.launch {
+            settingsRepository.setSelectedCameraPresetId(preset.id)
+        }
+    }
+
+    /**
+     * Smoothly steps to the previous (-1) or next (+1) film preset in the active collection
+     * when the user swipes horizontally across the live viewfinder.
+     */
+    fun stepPreset(delta: Int) {
+        val currentSettings = settings.value
+        val activeList = PresetRegistry.filterPresets(
+            category = _uiState.value.activePresetCategory,
+            query = "",
+            favoriteIds = currentSettings.favoritePresetIds,
+            recentIds = currentSettings.recentPresetIds
+        ).let { list ->
+            if (list.isEmpty()) PresetRegistry.allPresets
+            else if (list.any { it.isNatural }) list
+            else listOf(PresetRegistry.naturalPreset) + list
+        }
+        if (activeList.size <= 1) return
+        val curIdx = activeList.indexOfFirst { it.id == _uiState.value.selectedPresetId }
+        val nextIdx = if (curIdx < 0) {
+            0
+        } else {
+            Math.floorMod(curIdx + delta, activeList.size)
+        }
+        selectPreset(activeList[nextIdx])
+    }
+
+    fun selectPresetCategory(category: PresetCategory) {
+        soundAndHaptics.playButtonTap()
+        _uiState.update { it.copy(activePresetCategory = category) }
+    }
+
+    fun updatePresetSearchQuery(query: String) {
+        _uiState.update { it.copy(presetSearchQuery = query) }
+    }
+
+    fun toggleFavoritePreset(presetId: String) {
+        soundAndHaptics.playButtonTap()
+        viewModelScope.launch {
+            settingsRepository.toggleFavoritePreset(presetId)
         }
     }
 
@@ -572,10 +767,15 @@ class CameraViewModel(
     }
 
     fun clearActiveCameraState() {
+        hardwareStateStore?.updateActiveLens(null)
         _uiState.update {
             it.copy(
                 activeCamera = null,
                 availableCameras = emptyList(),
+                activePhysicalLens = null,
+                hardwareProfile = null,
+                isSwitchingLens = false,
+                isCapturing = false,
                 timerCountdownSeconds = 0
             )
         }
@@ -605,8 +805,287 @@ class CameraViewModel(
         }
     }
 
+    // --- Universal Native Hardware Camera2 & Optical Lens Switching ---
+
+    fun onHardwareProfileDiscovered(profile: DeviceHardwareProfile) {
+        hardwareStateStore?.updateProfile(profile)
+        _uiState.update { state ->
+            val restricted = state.restrictedLensIds
+            val validAll = profile.allLenses.filter { it.isVerifiedForSelector && it.id !in restricted }
+
+            // Respect debug Camera Testing Mode preferred camera ID when active
+            val testCameraId = if (BuildConfig.DEBUG && settings.value.cameraTestingModeEnabled) {
+                settings.value.selectedTestCameraId
+            } else {
+                null
+            }
+
+            val retained = state.activePhysicalLens?.let { prev ->
+                validAll.firstOrNull { it.id == prev.id }
+            }
+
+            val facingFallback = if (state.lensFacing == CameraSelector.LENS_FACING_FRONT) {
+                profile.verifiedFrontLenses.firstOrNull { it.id !in restricted }
+                    ?: profile.primaryRearLens?.takeIf { it.id !in restricted }
+            } else {
+                profile.primaryRearLens?.takeIf { it.id !in restricted }
+                    ?: profile.verifiedFrontLenses.firstOrNull { it.id !in restricted }
+            }
+
+            val resolved = when {
+                testCameraId != null -> validAll.firstOrNull {
+                    it.physicalCameraId == testCameraId || it.openCameraId == testCameraId
+                } ?: retained
+                retained != null -> retained
+                else -> null
+            } ?: facingFallback
+                ?: profile.verifiedExternalLenses.firstOrNull { it.id !in restricted }
+                ?: validAll.firstOrNull()
+
+            val legacyList = validAll.map { it.toLegacyDescriptor(profile.isEmulator) }
+            val activeLegacy = resolved?.toLegacyDescriptor(profile.isEmulator)
+            val resolvedLensFacing = when (resolved?.facing) {
+                CameraFacingKind.FRONT -> CameraSelector.LENS_FACING_FRONT
+                CameraFacingKind.BACK -> CameraSelector.LENS_FACING_BACK
+                else -> state.lensFacing
+            }
+            val caps = resolved?.capabilities
+            val nextManual = state.manualControls.copy(
+                exposureIndex = if (caps != null && caps.supportsExposureCompensation) {
+                    state.manualControls.exposureIndex.coerceIn(
+                        caps.aeCompensationRange.lower,
+                        caps.aeCompensationRange.upper
+                    )
+                } else 0,
+                captureRawDng = state.manualControls.captureRawDng && (caps?.supportsRawDng == true),
+                preferHeif = state.manualControls.preferHeif && (caps?.supportsHeif == true),
+                useMaxResolutionMode = state.manualControls.useMaxResolutionMode && (caps?.supportsUltraHighResolution == true),
+                selectedOpticalFocalLengthMm = if (resolved?.isVariableOpticalZoom == true) {
+                    resolved.primaryFocalLengthMm
+                } else null
+            )
+
+            hardwareStateStore?.updateActiveLens(resolved)
+            state.copy(
+                hardwareProfile = profile,
+                activePhysicalLens = resolved,
+                availableCameras = legacyList,
+                activeCamera = activeLegacy,
+                lensFacing = resolvedLensFacing,
+                minExposureIndex = caps?.aeCompensationRange?.lower ?: 0,
+                maxExposureIndex = caps?.aeCompensationRange?.upper ?: 0,
+                exposureStepEv = caps?.aeCompensationStepEv ?: 0.5f,
+                exposureIndex = nextManual.exposureIndex,
+                manualControls = nextManual,
+                zoomRatio = 1f,
+                minZoomRatio = 1f,
+                maxZoomRatio = if (resolved?.isVariableOpticalZoom == true) {
+                    (resolved.maxOpticalFocalLengthMm / resolved.minOpticalFocalLengthMm.coerceAtLeast(0.1f)).coerceAtLeast(1f)
+                } else 1f,
+                cameraUnavailableError = if (resolved != null) null else state.cameraUnavailableError
+            )
+        }
+    }
+
+    fun selectPhysicalLens(lens: PhysicalCameraLens) {
+        val current = _uiState.value
+        if (current.activePhysicalLens?.id == lens.id || current.isCapturing) return
+        if (!lens.isVerifiedForSelector || lens.id in current.restrictedLensIds) return
+
+        soundAndHaptics.playButtonTap()
+        hardwareStateStore?.updateActiveLens(lens)
+        _uiState.update { state ->
+            val caps = lens.capabilities
+            val nextFacing = when (lens.facing) {
+                CameraFacingKind.FRONT -> CameraSelector.LENS_FACING_FRONT
+                CameraFacingKind.BACK -> CameraSelector.LENS_FACING_BACK
+                else -> state.lensFacing
+            }
+            val resetControls = ManualCameraControls(
+                oisEnabled = caps.supportsOis && state.manualControls.oisEnabled,
+                captureRawDng = caps.supportsRawDng && state.manualControls.captureRawDng,
+                preferHeif = caps.supportsHeif && state.manualControls.preferHeif,
+                useMaxResolutionMode = caps.supportsUltraHighResolution && state.manualControls.useMaxResolutionMode,
+                selectedOpticalFocalLengthMm = if (lens.isVariableOpticalZoom) lens.primaryFocalLengthMm else null
+            )
+            state.copy(
+                activePhysicalLens = lens,
+                activeCamera = lens.toLegacyDescriptor(state.hardwareProfile?.isEmulator == true),
+                lensFacing = nextFacing,
+                isSwitchingLens = true,
+                zoomRatio = 1f,
+                minZoomRatio = 1f,
+                maxZoomRatio = if (lens.isVariableOpticalZoom) {
+                    (lens.maxOpticalFocalLengthMm / lens.minOpticalFocalLengthMm.coerceAtLeast(0.1f)).coerceAtLeast(1f)
+                } else 1f,
+                exposureIndex = 0,
+                minExposureIndex = caps.aeCompensationRange.lower,
+                maxExposureIndex = caps.aeCompensationRange.upper,
+                exposureStepEv = caps.aeCompensationStepEv,
+                manualControls = resetControls,
+                verificationState = LensVerificationState(
+                    requestedLensId = lens.id,
+                    requestedPhysicalId = lens.physicalCameraId,
+                    status = lens.verificationStatus,
+                    detailMessage = "Switching to ${lens.summaryTitle}…"
+                ),
+                cameraUnavailableError = null
+            )
+        }
+    }
+
+    fun onLensOpening(lens: PhysicalCameraLens) {
+        _uiState.update { state ->
+            if (state.activePhysicalLens?.id == lens.id) {
+                state.copy(isSwitchingLens = true)
+            } else {
+                state
+            }
+        }
+    }
+
+    fun onLensStreamReady(lens: PhysicalCameraLens) {
+        hardwareStateStore?.updateActiveLens(lens)
+        _uiState.update { state ->
+            if (state.activePhysicalLens?.id == lens.id) {
+                state.copy(isSwitchingLens = false, cameraUnavailableError = null)
+            } else {
+                state.copy(isSwitchingLens = false)
+            }
+        }
+    }
+
+    fun onLensVerificationUpdated(verification: LensVerificationState) {
+        hardwareStateStore?.updateVerification(verification)
+        _uiState.update { it.copy(verificationState = verification) }
+    }
+
+    /**
+     * Invoked when the OEM HAL rejects direct physical stream routing for a sub-camera.
+     * Strictly removes the restricted lens from the optical selector and falls back cleanly
+     * to the verified primary sensor without ever simulating optical zoom.
+     */
+    fun onLensFallbackRestricted(restrictedLens: PhysicalCameraLens, reason: String) {
+        hardwareStateStore?.recordSessionError(
+            cameraId = restrictedLens.physicalCameraId,
+            lensSummary = restrictedLens.summaryTitle,
+            message = reason
+        )
+        _uiState.update { state ->
+            val updatedRestricted = state.restrictedLensIds + restrictedLens.id
+            val profile = state.hardwareProfile
+            val fallbackLens = profile?.primaryRearLens?.takeIf { it.id !in updatedRestricted }
+                ?: profile?.allLenses?.firstOrNull {
+                    it.isVerifiedForSelector && it.id !in updatedRestricted
+                }
+            hardwareStateStore?.updateActiveLens(fallbackLens)
+            state.copy(
+                restrictedLensIds = updatedRestricted,
+                activePhysicalLens = fallbackLens,
+                isSwitchingLens = false,
+                statusBanner = "${restrictedLens.summaryTitle} restricted by device HAL; switched to ${fallbackLens?.summaryTitle ?: "primary sensor"}."
+            )
+        }
+    }
+
+    fun onSessionConfigurationError(lens: PhysicalCameraLens, error: String) {
+        hardwareStateStore?.recordSessionError(
+            cameraId = lens.physicalCameraId,
+            lensSummary = lens.summaryTitle,
+            message = error
+        )
+    }
+
+    /**
+     * Developer-only UI selection handler for Emulator Preview Mode.
+     * Updates ONLY the demonstration selector state for layout/animation testing;
+     * never alters [activePhysicalLens], Camera2 sensor routing, or EXIF metadata.
+     */
+    fun selectEmulatorDemoLens(demoLens: EmulatorDemoLens) {
+        if (!_uiState.value.isEmulatorLensDemoActive) return
+        soundAndHaptics.playButtonTap()
+        _uiState.update { it.copy(selectedEmulatorDemoLensId = demoLens.id) }
+    }
+
+    fun toggleLensDisplayMode() {
+        val next = if (_uiState.value.lensDisplayMode == LensDisplayMode.MAGNIFICATION) {
+            LensDisplayMode.FOCAL_LENGTH_MM
+        } else {
+            LensDisplayMode.MAGNIFICATION
+        }
+        soundAndHaptics.playButtonTap()
+        _uiState.update { it.copy(lensDisplayMode = next) }
+        viewModelScope.launch {
+            settingsRepository.setLensDisplayMode(next)
+        }
+    }
+
+    fun toggleProControls() {
+        soundAndHaptics.playButtonTap()
+        _uiState.update { it.copy(showProControls = !it.showProControls) }
+    }
+
+    fun updateManualControls(controls: ManualCameraControls) {
+        _uiState.update { state ->
+            state.copy(
+                manualControls = controls,
+                exposureIndex = controls.exposureIndex
+            )
+        }
+    }
+
+    fun resetManualControls() {
+        soundAndHaptics.playButtonTap()
+        val lens = _uiState.value.activePhysicalLens
+        _uiState.update { state ->
+            state.copy(
+                manualControls = ManualCameraControls(
+                    oisEnabled = lens?.capabilities?.supportsOis == true,
+                    selectedOpticalFocalLengthMm = if (lens?.isVariableOpticalZoom == true) {
+                        lens.primaryFocalLengthMm
+                    } else null
+                ),
+                exposureIndex = 0
+            )
+        }
+    }
+
+    fun updateVariableOpticalFocalLength(focalMm: Float) {
+        val lens = _uiState.value.activePhysicalLens ?: return
+        if (!lens.isVariableOpticalZoom || !focalMm.isFinite()) return
+        val clamped = focalMm.coerceIn(lens.minOpticalFocalLengthMm, lens.maxOpticalFocalLengthMm)
+        _uiState.update { state ->
+            state.copy(
+                manualControls = state.manualControls.copy(selectedOpticalFocalLengthMm = clamped)
+            )
+        }
+    }
+
     fun flipCamera() {
         val current = _uiState.value
+        val profile = current.hardwareProfile
+        if (profile != null) {
+            val restricted = current.restrictedLensIds
+            val facingOrder = buildList {
+                profile.primaryRearLens?.takeIf { it.id !in restricted }?.let { add(it) }
+                profile.verifiedFrontLenses.firstOrNull { it.id !in restricted }?.let { add(it) }
+                profile.verifiedExternalLenses.firstOrNull { it.id !in restricted }?.let { add(it) }
+            }
+            if (facingOrder.size > 1) {
+                val curFacing = current.activeFacingKind
+                val curIdx = facingOrder.indexOfFirst { it.facing == curFacing }
+                val nextLens = facingOrder[(curIdx + 1) % facingOrder.size]
+                selectPhysicalLens(nextLens)
+                return
+            } else if (facingOrder.size == 1) {
+                soundAndHaptics.playButtonTap()
+                _uiState.update {
+                    it.copy(statusBanner = "Only one camera facing detected (${facingOrder.first().summaryTitle})")
+                }
+                return
+            }
+        }
+
         val available = current.availableCameras
 
         if (available.size > 1) {
@@ -661,7 +1140,16 @@ class CameraViewModel(
             .coerceIn(current.minExposureIndex, current.maxExposureIndex)
         if (next != current.exposureIndex) {
             soundAndHaptics.playButtonTap()
-            _uiState.update { it.copy(exposureIndex = next) }
+            _uiState.update {
+                it.copy(
+                    exposureIndex = next,
+                    manualControls = it.manualControls.copy(
+                        exposureIndex = next,
+                        manualIso = null,
+                        manualExposureTimeNs = null
+                    )
+                )
+            }
         }
     }
 
@@ -685,17 +1173,30 @@ class CameraViewModel(
 
     fun setZoomRatio(zoom: Float) {
         if (!zoom.isFinite()) return
+        // Strict hardware-only optical mode: never digitally zoom fixed-focal physical lenses
+        if (_uiState.value.hardwareProfile != null && _uiState.value.activePhysicalLens?.isVariableOpticalZoom != true) {
+            return
+        }
         _uiState.update {
             it.copy(zoomRatio = zoom.coerceIn(it.minZoomRatio, it.maxZoomRatio))
         }
     }
 
     /**
-     * Applies an incremental pinch-to-zoom scale factor atomically against the latest zoom ratio,
-     * preventing stale closure snaps during continuous multi-touch pinch gestures.
+     * Strict Hardware-Only Optical Zoom:
+     * When the universal hardware Camera2 engine is active, pinch scaling is disabled for
+     * fixed-focal lenses and ONLY adjusts optical focal length on genuine variable-optical lenses.
      */
     fun scaleZoomBy(scaleFactor: Float) {
         if (!scaleFactor.isFinite() || scaleFactor <= 0f) return
+        val state = _uiState.value
+        if (state.hardwareProfile != null) {
+            val activeLens = state.activePhysicalLens ?: return
+            if (!activeLens.isVariableOpticalZoom) return
+            val curFocal = state.manualControls.selectedOpticalFocalLengthMm ?: activeLens.primaryFocalLengthMm
+            updateVariableOpticalFocalLength(curFocal * scaleFactor)
+            return
+        }
         _uiState.update {
             if (!it.supportsZoom) return@update it
             val next = (it.zoomRatio * scaleFactor).coerceIn(it.minZoomRatio, it.maxZoomRatio)
@@ -704,7 +1205,7 @@ class CameraViewModel(
     }
 
     fun setCameraError(message: String?) {
-        _uiState.update { it.copy(cameraUnavailableError = message) }
+        _uiState.update { it.copy(cameraUnavailableError = message, isSwitchingLens = false) }
     }
 
     fun clearStatusBanner() {
@@ -713,13 +1214,20 @@ class CameraViewModel(
 
     fun createCaptureOutputFile(): File = photoRepository.createTempCaptureFile()
 
+    fun createRawDngOutputFile(jpegFile: File): File {
+        val rawDir = File(jpegFile.parentFile, "raw_dng").apply { mkdirs() }
+        val base = jpegFile.nameWithoutExtension
+        return File(rawDir, "${base}.dng")
+    }
+
     fun importPhotoFromPicker(uri: Uri, onImported: (Long) -> Unit) {
         viewModelScope.launch {
             _uiState.update { it.copy(isCapturing = true, statusBanner = null) }
             val result = photoRepository.importFromUri(
                 uri = uri,
                 format = _uiState.value.selectedFormat,
-                showDateStamp = settings.value.showDateStamp
+                showDateStamp = settings.value.showDateStamp,
+                presetId = _uiState.value.selectedPresetId
             )
             _uiState.update { it.copy(isCapturing = false) }
             result.onSuccess { entity ->
@@ -744,7 +1252,8 @@ class CameraViewModel(
             settingsRepository: SettingsRepository,
             imageProcessor: PolaroidImageProcessor,
             soundAndHaptics: SoundAndHapticsEngine,
-            performanceManager: PerformanceManager? = null
+            performanceManager: PerformanceManager? = null,
+            hardwareStateStore: CameraHardwareStateStore? = null
         ): ViewModelProvider.Factory = object : ViewModelProvider.Factory {
             @Suppress("UNCHECKED_CAST")
             override fun <T : ViewModel> create(modelClass: Class<T>): T {
@@ -753,7 +1262,8 @@ class CameraViewModel(
                     settingsRepository = settingsRepository,
                     imageProcessor = imageProcessor,
                     soundAndHaptics = soundAndHaptics,
-                    performanceManager = performanceManager
+                    performanceManager = performanceManager,
+                    hardwareStateStore = hardwareStateStore
                 ) as T
             }
         }

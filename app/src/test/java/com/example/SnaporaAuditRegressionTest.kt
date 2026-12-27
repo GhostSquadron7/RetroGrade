@@ -256,7 +256,7 @@ class SnaporaAuditRegressionTest {
         val rawFile = createSampleJpegFile("share_clip_test.jpg")
         val saved = photoRepository.saveCapturedPhoto(
             originalFile = rawFile,
-            format = PhotoFormat.CLASSIC_POLAROID,
+            format = PhotoFormat.SQUARE_INSTANT,
             filter = FilmFilter.POLAROID_600,
             frameStyle = PolaroidFrameStyle.CLASSIC_WHITE,
             caption = "Instant moment",
@@ -286,7 +286,7 @@ class SnaporaAuditRegressionTest {
         val rawFile = createSampleJpegFile("editor_drag_undo.jpg")
         val saved = photoRepository.saveCapturedPhoto(
             originalFile = rawFile,
-            format = PhotoFormat.CLASSIC_POLAROID,
+            format = PhotoFormat.SQUARE_INSTANT,
             filter = FilmFilter.POLAROID_600,
             frameStyle = PolaroidFrameStyle.CLASSIC_WHITE,
             caption = "",
@@ -358,7 +358,7 @@ class SnaporaAuditRegressionTest {
         val file2 = createSampleJpegFile("develop_discard.jpg")
         val discardVm = DevelopViewModel(
             capturePath = file2.absolutePath,
-            initialFormat = PhotoFormat.CLASSIC_POLAROID,
+            initialFormat = PhotoFormat.SQUARE_INSTANT,
             initialFilter = FilmFilter.POLAROID_600,
             photoRepository = photoRepository,
             settingsRepository = settingsRepository,

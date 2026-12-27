@@ -5,9 +5,10 @@ import androidx.compose.runtime.Stable
 import com.example.data.model.FilmFilter
 import com.example.data.model.PhotoFormat
 import com.example.data.model.PolaroidFrameStyle
+import com.example.preset.PresetRegistry
 
 /**
- * Six-stage lifecycle for the Snapora Dynamic Island Polaroid Ejection experience.
+ * Six-stage lifecycle for the RetroGrade Dynamic Island Polaroid Ejection experience.
  */
 enum class DynamicIslandStage {
     /** Hidden or collapsed tightly around the camera cutout when camera is inactive. */
@@ -31,8 +32,9 @@ enum class DynamicIslandStage {
 data class DynamicIslandSession(
     val stage: DynamicIslandStage = DynamicIslandStage.CLOSED,
     val capturePath: String = "",
-    val format: PhotoFormat = PhotoFormat.CLASSIC_POLAROID,
+    val format: PhotoFormat = PhotoFormat.SQUARE_INSTANT,
     val filter: FilmFilter = FilmFilter.POLAROID_600,
+    val presetId: String = PresetRegistry.defaultCameraPreset.id,
     val frameStyle: PolaroidFrameStyle = PolaroidFrameStyle.CLASSIC_WHITE,
     val previewBitmap: Bitmap? = null,
     val caption: String = "",

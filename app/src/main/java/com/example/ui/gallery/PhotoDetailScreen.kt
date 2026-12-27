@@ -61,8 +61,8 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil.compose.AsyncImage
 import coil.request.ImageRequest
 import com.example.R
-import com.example.data.model.FilmFilter
 import com.example.data.model.PhotoFormat
+import com.example.preset.PresetRegistry
 import com.example.ui.theme.JetBrainsMonoFamily
 import com.example.ui.theme.TerracottaCoral
 import java.io.File
@@ -143,8 +143,11 @@ fun PhotoDetailScreen(
                             style = MaterialTheme.typography.titleMedium,
                             color = MaterialTheme.colorScheme.onBackground
                         )
+                        val presetLabel = remember(p.filterName) {
+                            PresetRegistry.findById(p.filterName).name
+                        }
                         Text(
-                            text = "$dateStr • ${FilmFilter.fromName(p.filterName).shortName}",
+                            text = "$dateStr • $presetLabel",
                             fontFamily = JetBrainsMonoFamily,
                             fontSize = 10.sp,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
@@ -274,7 +277,7 @@ fun PhotoDetailScreen(
                                 val intent = viewModel.buildShareIntent(currentPhoto)
                                 if (intent != null) {
                                     runCatching {
-                                        context.startActivity(Intent.createChooser(intent, "Share Snapora Print"))
+                                        context.startActivity(Intent.createChooser(intent, "Share RetroGrade Print"))
                                     }
                                 }
                             }

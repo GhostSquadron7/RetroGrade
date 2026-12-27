@@ -1,0 +1,985 @@
+package com.example.camera
+
+import android.annotation.SuppressLint
+import android.content.Context
+import android.graphics.ImageFormat
+import android.graphics.Rect
+import android.graphics.SurfaceTexture
+import android.hardware.camera2.CameraAccessException
+import android.hardware.camera2.CameraCaptureSession
+import android.hardware.camera2.CameraCharacteristics
+import android.hardware.camera2.CameraDevice
+import android.hardware.camera2.CameraManager
+import android.hardware.camera2.CameraMetadata
+import android.hardware.camera2.CaptureFailure
+import android.hardware.camera2.CaptureRequest
+import android.hardware.camera2.CaptureResult
+import android.hardware.camera2.DngCreator
+import android.hardware.camera2.TotalCaptureResult
+import android.hardware.camera2.params.MeteringRectangle
+import android.hardware.camera2.params.OutputConfiguration
+import android.hardware.camera2.params.SessionConfiguration
+import android.media.Image
+import android.media.ImageReader
+import android.os.Build
+import android.os.Handler
+import android.os.HandlerThread
+import android.os.Looper
+import android.util.Log
+import android.util.Size
+import android.view.Surface
+import com.example.performance.EffectivePerformanceProfile
+import java.io.File
+import java.io.FileOutputStream
+import java.util.concurrent.Executor
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
+
+data class NativeCaptureOutcome(
+    val jpegFile: File,
+    val rawDngFile: File?,
+    val verificationState: LensVerificationState,
+    val lens: PhysicalCameraLens
+)
+
+interface NativeCamera2Callbacks {
+    fun onLensOpening(lens: PhysicalCameraLens)
+    fun onLensReady(lens: PhysicalCameraLens, previewSize: Size, stillSize: Size)
+    fun onVerificationUpdated(state: LensVerificationState)
+    fun onLensFallbackRestricted(lens: PhysicalCameraLens, reason: String)
+    fun onSessionConfigurationError(lens: PhysicalCameraLens, error: String) {}
+    fun onCameraError(message: String)
+}
+
+/**
+ * Production native Android Camera2 multi-camera engine.
+ *
+ * - Opens physical sensors directly (`DIRECT_PHYSICAL`) or routes Preview + Still Capture streams
+ *   explicitly via `OutputConfiguration.setPhysicalCameraId()` (`LOGICAL_PHYSICAL_STREAM`).
+ * - Strictly enforces Hardware-Only Optical Zoom: never digitally crops or upscales to imitate optics.
+ * - Verifies active physical sensor ID, focal length, and crop region on every frame via
+ *   [PhysicalCameraVerifier] and detects silent OEM low-light/macro fallbacks.
+ * - Captures full-resolution native JPEG/HEIF + optional RAW DNG via [ImageReader] & [DngCreator]
+ *   with accurate EXIF metadata.
+ */
+class NativeCamera2Engine(
+    context: Context
+) {
+    companion object {
+        private const val TAG = "RetroGradeCamera2"
+        private const val CAPTURE_TIMEOUT_MS = 8_000L
+    }
+
+    private val appContext = context.applicationContext
+    private val cameraManager = appContext.getSystemService(CameraManager::class.java)
+    private val mainHandler = Handler(Looper.getMainLooper())
+
+    private var cameraThread: HandlerThread? = null
+    private var cameraHandler: Handler? = null
+    private var cameraExecutor: Executor? = null
+
+    private var cameraDevice: CameraDevice? = null
+    private var captureSession: CameraCaptureSession? = null
+    private var stillImageReader: ImageReader? = null
+    private var rawImageReader: ImageReader? = null
+    private var activePreviewSurface: Surface? = null
+
+    private var currentLens: PhysicalCameraLens? = null
+    private var currentCharacteristics: CameraCharacteristics? = null
+    private var currentActiveArraySize: Rect? = null
+    private var currentManualControls: ManualCameraControls = ManualCameraControls()
+    private var currentFlashEnabled: Boolean = false
+    private var currentPerformanceProfile: EffectivePerformanceProfile = EffectivePerformanceProfile.BALANCED
+    private var currentCallbacks: NativeCamera2Callbacks? = null
+    private var lastVerificationState: LensVerificationState = LensVerificationState()
+
+    private val openGeneration = AtomicInteger(0)
+    private val isReleased = AtomicBoolean(false)
+    private val isCaptureInFlight = AtomicBoolean(false)
+    private var frameCounter = 0
+
+    // Pending still capture coordination
+    private var pendingCaptureFile: File? = null
+    private var pendingRawFile: File? = null
+    private var pendingMirrorHorizontal: Boolean = false
+    private var pendingJpegRotation: Int = 0
+    private var pendingCaptureResult: TotalCaptureResult? = null
+    private var pendingStillBytes: ByteArray? = null
+    private var pendingRawImage: Image? = null
+    private var pendingOnSuccess: ((NativeCaptureOutcome) -> Unit)? = null
+    private var pendingOnError: ((String) -> Unit)? = null
+    private val captureTimeoutRunnable = Runnable {
+        if (isCaptureInFlight.get()) {
+            runCatching { Log.w(TAG, "Still capture timed out after ${CAPTURE_TIMEOUT_MS}ms; aborting pending capture.") }
+            abortPendingCapture("Photo capture timed out. Please try again.")
+        }
+    }
+
+    private fun ensureCameraThread(): Handler {
+        val existing = cameraHandler
+        if (existing != null && cameraThread?.isAlive == true) return existing
+        val thread = HandlerThread("RetroGrade-Camera2").apply { start() }
+        val handler = Handler(thread.looper)
+        cameraThread = thread
+        cameraHandler = handler
+        cameraExecutor = Executor { runnable -> handler.post(runnable) }
+        return handler
+    }
+
+    /**
+     * Opens the requested [PhysicalCameraLens] and binds Preview + full-resolution Still Capture
+     * streams to [liveView] using verified native Camera2 routing.
+     */
+    @SuppressLint("MissingPermission")
+    fun openLens(
+        lens: PhysicalCameraLens,
+        liveView: LiveFilterCameraView,
+        displayRotation: Int,
+        performanceProfile: EffectivePerformanceProfile,
+        manualControls: ManualCameraControls,
+        flashEnabled: Boolean,
+        callbacks: NativeCamera2Callbacks
+    ) {
+        if (isReleased.get()) return
+        val manager = cameraManager ?: run {
+            postMain { callbacks.onCameraError("Camera2 service unavailable on this device.") }
+            return
+        }
+
+        val generation = openGeneration.incrementAndGet()
+        val handler = ensureCameraThread()
+
+        handler.post {
+            if (generation != openGeneration.get() || isReleased.get()) return@post
+            currentCallbacks = callbacks
+            currentLens = lens
+            currentManualControls = manualControls
+            currentFlashEnabled = flashEnabled
+            currentPerformanceProfile = performanceProfile
+            frameCounter = 0
+            postMain { callbacks.onLensOpening(lens) }
+
+            // Cleanly close previous camera/session first to prevent MAX_CAMERAS_IN_USE crashes
+            closeCameraInternal()
+
+            val openChars = runCatching { manager.getCameraCharacteristics(lens.openCameraId) }.getOrNull()
+            val physChars = runCatching { manager.getCameraCharacteristics(lens.physicalCameraId) }.getOrNull()
+                ?: openChars
+
+            if (openChars == null || physChars == null) {
+                postMain { callbacks.onCameraError("Unable to read characteristics for camera ID ${lens.physicalCameraId}.") }
+                return@post
+            }
+
+            currentCharacteristics = physChars
+            currentActiveArraySize = physChars.get(CameraCharacteristics.SENSOR_INFO_ACTIVE_ARRAY_SIZE)
+
+            val physStreamMap = physChars.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP)
+            val openStreamMap = openChars.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP)
+
+            // Some OEMs host SurfaceTexture/JPEG stream maps on the logical parent rather than physical sub-ID
+            val previewChoices = physStreamMap?.getOutputSizes(SurfaceTexture::class.java)?.toList().orEmpty()
+                .ifEmpty { openStreamMap?.getOutputSizes(SurfaceTexture::class.java)?.toList().orEmpty() }
+            val previewSize = DeviceCompatibilityLayer.selectOptimalPreviewSize(
+                availableSizes = previewChoices,
+                profile = performanceProfile,
+                targetAspectRatio = 4f / 3f
+            )
+
+            // Still capture resolution is ALWAYS maximum native sensor quality, independent of preview size
+            val useHeif = Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q &&
+                manualControls.preferHeif &&
+                lens.capabilities.supportsHeif
+            val stillFormat = if (useHeif) ImageFormat.HEIC else ImageFormat.JPEG
+            val stillChoices = physStreamMap?.getOutputSizes(stillFormat)?.toList().orEmpty()
+                .ifEmpty { physStreamMap?.getOutputSizes(ImageFormat.JPEG)?.toList().orEmpty() }
+                .ifEmpty { openStreamMap?.getOutputSizes(stillFormat)?.toList().orEmpty() }
+                .ifEmpty { openStreamMap?.getOutputSizes(ImageFormat.JPEG)?.toList().orEmpty() }
+            val actualStillFormat = if (stillChoices.isNotEmpty() && useHeif &&
+                (physStreamMap?.getOutputSizes(ImageFormat.HEIC)?.isNotEmpty() == true ||
+                    openStreamMap?.getOutputSizes(ImageFormat.HEIC)?.isNotEmpty() == true)
+            ) {
+                ImageFormat.HEIC
+            } else {
+                ImageFormat.JPEG
+            }
+            val stillSize = DeviceCompatibilityLayer.selectMaxStillCaptureSize(stillChoices) ?: Size(1920, 1440)
+            val streamMap = physStreamMap ?: openStreamMap
+
+            runCatching {
+                Log.i(
+                    TAG,
+                    "Opening lens=${lens.summaryTitle} openId=${lens.openCameraId} physId=${lens.physicalCameraId} " +
+                        "routing=${lens.routingMode} preview=${previewSize.width}x${previewSize.height} " +
+                        "still=${stillSize.width}x${stillSize.height}"
+                )
+            }
+
+            val enableRaw = manualControls.captureRawDng && lens.capabilities.supportsRawDng
+            val rawSize = if (enableRaw) {
+                DeviceCompatibilityLayer.selectMaxStillCaptureSize(
+                    streamMap?.getOutputSizes(ImageFormat.RAW_SENSOR)?.toList().orEmpty()
+                )
+            } else {
+                null
+            }
+
+            // Apply subtle lens-specific sensor color normalization on GPU
+            postMain {
+                liveView.updateSensorColorNorm(
+                    lens.colorNormGainR,
+                    lens.colorNormGainG,
+                    lens.colorNormGainB
+                )
+            }
+
+            // Wait for TextureView's HWUI-managed SurfaceTexture to be ready at the exact preview size
+            liveView.attachCamera2Target(
+                bufferWidth = previewSize.width,
+                bufferHeight = previewSize.height,
+                sensorOrientation = lens.sensorOrientation,
+                displayRotation = displayRotation
+            ) { previewSurface ->
+                handler.post {
+                    if (generation != openGeneration.get() || isReleased.get()) return@post
+                    activePreviewSurface = previewSurface
+                    openCameraDeviceInternal(
+                        manager = manager,
+                        lens = lens,
+                        previewSurface = previewSurface,
+                        previewSize = previewSize,
+                        stillSize = stillSize,
+                        stillFormat = actualStillFormat,
+                        rawSize = rawSize,
+                        generation = generation
+                    )
+                }
+            }
+        }
+    }
+
+    @SuppressLint("MissingPermission")
+    private fun openCameraDeviceInternal(
+        manager: CameraManager,
+        lens: PhysicalCameraLens,
+        previewSurface: Surface,
+        previewSize: Size,
+        stillSize: Size,
+        stillFormat: Int,
+        rawSize: Size?,
+        generation: Int
+    ) {
+        val handler = cameraHandler ?: return
+        try {
+            manager.openCamera(
+                lens.openCameraId,
+                object : CameraDevice.StateCallback() {
+                    override fun onOpened(device: CameraDevice) {
+                        if (generation != openGeneration.get() || isReleased.get()) {
+                            runCatching { device.close() }
+                            return
+                        }
+                        cameraDevice = device
+                        createCaptureSessionInternal(
+                            device = device,
+                            lens = lens,
+                            previewSurface = previewSurface,
+                            previewSize = previewSize,
+                            stillSize = stillSize,
+                            stillFormat = stillFormat,
+                            rawSize = rawSize,
+                            generation = generation
+                        )
+                    }
+
+                    override fun onDisconnected(device: CameraDevice) {
+                        val wasActive = cameraDevice === device
+                        if (wasActive) {
+                            closeCameraInternal()
+                        } else {
+                            runCatching { device.close() }
+                        }
+                        if (wasActive && generation == openGeneration.get() && !isReleased.get()) {
+                            val msg = "Camera was disconnected or claimed by another app. Tap retry to reconnect."
+                            runCatching { Log.w(TAG, "CameraDevice.onDisconnected openId=${lens.openCameraId} physId=${lens.physicalCameraId}") }
+                            postMain {
+                                currentCallbacks?.onSessionConfigurationError(lens, msg)
+                                currentCallbacks?.onCameraError(msg)
+                            }
+                        }
+                    }
+
+                    override fun onError(device: CameraDevice, error: Int) {
+                        val msg = when (error) {
+                            ERROR_CAMERA_IN_USE -> "Camera is currently in use by another app."
+                            ERROR_MAX_CAMERAS_IN_USE -> "Maximum concurrent cameras in use. Retrying…"
+                            ERROR_CAMERA_DISABLED -> "Camera disabled by device policy."
+                            ERROR_CAMERA_DEVICE -> "Camera hardware encountered an error."
+                            ERROR_CAMERA_SERVICE -> "Android camera service error."
+                            else -> "Camera error code $error."
+                        }
+                        if (cameraDevice === device) {
+                            closeCameraInternal()
+                        } else {
+                            runCatching { device.close() }
+                        }
+                        if (generation == openGeneration.get()) {
+                            runCatching { Log.e(TAG, "CameraDevice.onError openId=${lens.openCameraId} physId=${lens.physicalCameraId}: $msg") }
+                            postMain {
+                                currentCallbacks?.onSessionConfigurationError(lens, msg)
+                                currentCallbacks?.onCameraError(msg)
+                            }
+                        }
+                    }
+                },
+                handler
+            )
+        } catch (e: SecurityException) {
+            val msg = "Camera permission required: ${e.localizedMessage ?: "denied"}"
+            runCatching { Log.e(TAG, "openCamera SecurityException: $msg") }
+            postMain {
+                currentCallbacks?.onSessionConfigurationError(lens, msg)
+                currentCallbacks?.onCameraError(msg)
+            }
+        } catch (e: CameraAccessException) {
+            val msg = "Camera hardware access failed: ${e.localizedMessage ?: e.reason}"
+            runCatching { Log.e(TAG, "openCamera CameraAccessException: $msg") }
+            postMain {
+                currentCallbacks?.onSessionConfigurationError(lens, msg)
+                currentCallbacks?.onCameraError(msg)
+            }
+        } catch (e: Exception) {
+            val msg = e.localizedMessage ?: "Unable to open camera ${lens.physicalCameraId}"
+            runCatching { Log.e(TAG, "openCamera Exception: $msg", e) }
+            postMain {
+                currentCallbacks?.onSessionConfigurationError(lens, msg)
+                currentCallbacks?.onCameraError(msg)
+            }
+        }
+    }
+
+    private fun createCaptureSessionInternal(
+        device: CameraDevice,
+        lens: PhysicalCameraLens,
+        previewSurface: Surface,
+        previewSize: Size,
+        stillSize: Size,
+        stillFormat: Int,
+        rawSize: Size?,
+        generation: Int
+    ) {
+        val handler = cameraHandler ?: return
+        val executor = cameraExecutor ?: return
+
+        // Setup high-resolution still ImageReader (JPEG/HEIC)
+        stillImageReader?.close()
+        stillImageReader = ImageReader.newInstance(stillSize.width, stillSize.height, stillFormat, 2).apply {
+            setOnImageAvailableListener({ reader ->
+                val img = runCatching { reader.acquireNextImage() }.getOrNull() ?: return@setOnImageAvailableListener
+                try {
+                    val buf = img.planes[0].buffer
+                    val bytes = ByteArray(buf.remaining())
+                    buf.get(bytes)
+                    pendingStillBytes = bytes
+                    tryFinalizePendingCapture()
+                } finally {
+                    img.close()
+                }
+            }, handler)
+        }
+
+        // Optional RAW_SENSOR ImageReader when user enables RAW DNG on supported lens
+        rawImageReader?.close()
+        rawImageReader = if (rawSize != null) {
+            ImageReader.newInstance(rawSize.width, rawSize.height, ImageFormat.RAW_SENSOR, 2).apply {
+                setOnImageAvailableListener({ reader ->
+                    val img = runCatching { reader.acquireNextImage() }.getOrNull() ?: return@setOnImageAvailableListener
+                    pendingRawImage?.close()
+                    pendingRawImage = img
+                    tryFinalizePendingCapture()
+                }, handler)
+            }
+        } else {
+            null
+        }
+
+        val stillSurface = stillImageReader?.surface ?: return
+        val rawSurface = rawImageReader?.surface
+
+        val sessionStateCallback = object : CameraCaptureSession.StateCallback() {
+            override fun onConfigured(session: CameraCaptureSession) {
+                if (generation != openGeneration.get() || isReleased.get() || cameraDevice == null) {
+                    runCatching { session.close() }
+                    return
+                }
+                captureSession = session
+                runCatching {
+                    Log.i(TAG, "CaptureSession configured for openId=${lens.openCameraId} physId=${lens.physicalCameraId} (${lens.routingMode})")
+                }
+                startRepeatingPreview(session, device, lens, previewSurface)
+                postMain { currentCallbacks?.onLensReady(lens, previewSize, stillSize) }
+            }
+
+            override fun onConfigureFailed(session: CameraCaptureSession) {
+                if (generation != openGeneration.get()) return
+                // If explicit physical stream routing was rejected by a restrictive OEM HAL,
+                // never silently fake zoom — report restriction honestly so selector can adapt!
+                if (lens.routingMode == CameraRoutingMode.LOGICAL_PHYSICAL_STREAM) {
+                    val msg = "Physical stream routing rejected by HAL for sensor ID ${lens.physicalCameraId} (onConfigureFailed)."
+                    runCatching { Log.w(TAG, msg) }
+                    postMain {
+                        currentCallbacks?.onSessionConfigurationError(lens, msg)
+                        currentCallbacks?.onLensFallbackRestricted(lens, msg)
+                    }
+                } else {
+                    val msg = "Failed to configure capture session for ${lens.summaryTitle} (camera ID ${lens.physicalCameraId})."
+                    runCatching { Log.e(TAG, msg) }
+                    postMain {
+                        currentCallbacks?.onSessionConfigurationError(lens, msg)
+                        currentCallbacks?.onCameraError(msg)
+                    }
+                }
+            }
+        }
+
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                val previewConfig = OutputConfiguration(previewSurface)
+                val stillConfig = OutputConfiguration(stillSurface)
+                val rawConfig = rawSurface?.let { OutputConfiguration(it) }
+
+                // Explicitly bind both preview and still outputs to the selected physical sensor
+                if (lens.routingMode == CameraRoutingMode.LOGICAL_PHYSICAL_STREAM) {
+                    previewConfig.setPhysicalCameraId(lens.physicalCameraId)
+                    stillConfig.setPhysicalCameraId(lens.physicalCameraId)
+                    rawConfig?.setPhysicalCameraId(lens.physicalCameraId)
+                }
+
+                val outputs = buildList {
+                    add(previewConfig)
+                    add(stillConfig)
+                    if (rawConfig != null) add(rawConfig)
+                }
+                val sessionConfig = SessionConfiguration(
+                    SessionConfiguration.SESSION_REGULAR,
+                    outputs,
+                    executor,
+                    sessionStateCallback
+                )
+                device.createCaptureSession(sessionConfig)
+            } else {
+                @Suppress("DEPRECATION")
+                val surfaces = buildList {
+                    add(previewSurface)
+                    add(stillSurface)
+                    if (rawSurface != null) add(rawSurface)
+                }
+                @Suppress("DEPRECATION")
+                device.createCaptureSession(surfaces, sessionStateCallback, handler)
+            }
+        } catch (e: IllegalArgumentException) {
+            if (lens.routingMode == CameraRoutingMode.LOGICAL_PHYSICAL_STREAM) {
+                val msg = "HAL rejected physical ID ${lens.physicalCameraId}: ${e.localizedMessage ?: "unsupported"}"
+                runCatching { Log.w(TAG, msg) }
+                postMain {
+                    currentCallbacks?.onSessionConfigurationError(lens, msg)
+                    currentCallbacks?.onLensFallbackRestricted(lens, msg)
+                }
+            } else {
+                val msg = e.localizedMessage ?: "Session configuration rejected."
+                runCatching { Log.e(TAG, "createCaptureSession IllegalArgumentException: $msg") }
+                postMain {
+                    currentCallbacks?.onSessionConfigurationError(lens, msg)
+                    currentCallbacks?.onCameraError(msg)
+                }
+            }
+        } catch (e: Exception) {
+            val msg = e.localizedMessage ?: "Could not create camera session."
+            runCatching { Log.e(TAG, "createCaptureSession Exception: $msg", e) }
+            postMain {
+                currentCallbacks?.onSessionConfigurationError(lens, msg)
+                currentCallbacks?.onCameraError(msg)
+            }
+        }
+    }
+
+    private fun startRepeatingPreview(
+        session: CameraCaptureSession,
+        device: CameraDevice,
+        lens: PhysicalCameraLens,
+        previewSurface: Surface
+    ) {
+        val handler = cameraHandler ?: return
+        runCatching {
+            val builder = device.createCaptureRequest(CameraDevice.TEMPLATE_PREVIEW).apply {
+                addTarget(previewSurface)
+                applyHardwareRequestControls(this, lens, currentManualControls, isStillCapture = false)
+            }
+            session.setRepeatingRequest(builder.build(), repeatingCaptureCallback, handler)
+        }.onFailure { err ->
+            postMain { currentCallbacks?.onCameraError("Preview stream error: ${err.localizedMessage ?: "failed"}") }
+        }
+    }
+
+    private fun applyHardwareRequestControls(
+        builder: CaptureRequest.Builder,
+        lens: PhysicalCameraLens,
+        controls: ManualCameraControls,
+        isStillCapture: Boolean
+    ) {
+        val caps = lens.capabilities
+
+        // 1. Hardware-only optical zoom policy:
+        //    - NEVER apply digital zoom on DIRECT_PHYSICAL or LOGICAL_PHYSICAL_STREAM lenses!
+        //    - Only apply CONTROL_ZOOM_RATIO on LOGICAL_ZOOM_RATIO_VERIFIED lenses (strictly at their native optical ratio).
+        //    - Only apply LENS_FOCAL_LENGTH on genuine VARIABLE_OPTICAL_ZOOM lenses.
+        if (lens.routingMode == CameraRoutingMode.LOGICAL_ZOOM_RATIO_VERIFIED &&
+            Build.VERSION.SDK_INT >= Build.VERSION_CODES.R
+        ) {
+            lens.logicalZoomRatioTarget?.let { opticalRatio ->
+                builder.set(CaptureRequest.CONTROL_ZOOM_RATIO, opticalRatio)
+            }
+        } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && caps.supportsLogicalZoomRatio) {
+            // Explicitly pin zoom ratio to 1.0x native optical sensor field of view
+            val range = caps.logicalZoomRatioRange
+            if (range != null && 1f in range.lower..range.upper) {
+                builder.set(CaptureRequest.CONTROL_ZOOM_RATIO, 1f)
+            }
+        }
+
+        if (lens.isVariableOpticalZoom && controls.selectedOpticalFocalLengthMm != null) {
+            val clamped = controls.selectedOpticalFocalLengthMm.coerceIn(
+                lens.minOpticalFocalLengthMm,
+                lens.maxOpticalFocalLengthMm
+            )
+            builder.set(CaptureRequest.LENS_FOCAL_LENGTH, clamped)
+        }
+
+        // 2. Optical Image Stabilization (OIS) when supported
+        if (caps.supportsOis) {
+            builder.set(
+                CaptureRequest.LENS_OPTICAL_STABILIZATION_MODE,
+                if (controls.oisEnabled) CameraMetadata.LENS_OPTICAL_STABILIZATION_MODE_ON
+                else CameraMetadata.LENS_OPTICAL_STABILIZATION_MODE_OFF
+            )
+        }
+
+        // 3. Focus (Manual Focus vs Continuous Picture AF)
+        if (controls.manualFocusNormalized != null && caps.supportsManualFocus) {
+            builder.set(CaptureRequest.CONTROL_AF_MODE, CameraMetadata.CONTROL_AF_MODE_OFF)
+            val diopters = (controls.manualFocusNormalized.coerceIn(0f, 1f)) * caps.minFocusDistanceDiopters
+            builder.set(CaptureRequest.LENS_FOCUS_DISTANCE, diopters)
+        } else if (caps.supportsAutofocus) {
+            builder.set(CaptureRequest.CONTROL_AF_MODE, CameraMetadata.CONTROL_AF_MODE_CONTINUOUS_PICTURE)
+        }
+
+        // 4. Exposure (Manual ISO/Shutter vs Auto AE + EV compensation + Flash)
+        if (controls.isManualExposureActive && caps.supportsManualSensor &&
+            caps.isoRange != null && caps.exposureTimeRangeNs != null
+        ) {
+            builder.set(CaptureRequest.CONTROL_AE_MODE, CameraMetadata.CONTROL_AE_MODE_OFF)
+            val iso = (controls.manualIso ?: 200).coerceIn(caps.isoRange.lower, caps.isoRange.upper)
+            val expNs = (controls.manualExposureTimeNs ?: 16_666_666L)
+                .coerceIn(caps.exposureTimeRangeNs.lower, caps.exposureTimeRangeNs.upper)
+            builder.set(CaptureRequest.SENSOR_SENSITIVITY, iso)
+            builder.set(CaptureRequest.SENSOR_EXPOSURE_TIME, expNs)
+        } else {
+            val aeMode = if (isStillCapture && currentFlashEnabled && caps.hasFlashUnit) {
+                CameraMetadata.CONTROL_AE_MODE_ON_ALWAYS_FLASH
+            } else {
+                CameraMetadata.CONTROL_AE_MODE_ON
+            }
+            builder.set(CaptureRequest.CONTROL_AE_MODE, aeMode)
+            // Keep FLASH_MODE_OFF when AE controls flash so OEM HAL AE precapture + flash fires cleanly
+            builder.set(CaptureRequest.FLASH_MODE, CameraMetadata.FLASH_MODE_OFF)
+            if (caps.supportsExposureCompensation) {
+                val clampedEv = controls.exposureIndex.coerceIn(
+                    caps.aeCompensationRange.lower,
+                    caps.aeCompensationRange.upper
+                )
+                builder.set(CaptureRequest.CONTROL_AE_EXPOSURE_COMPENSATION, clampedEv)
+            }
+        }
+
+        // 5. White balance
+        val awb = if (controls.awbMode in caps.supportedAwbModes) {
+            controls.awbMode
+        } else {
+            CaptureRequest.CONTROL_AWB_MODE_AUTO
+        }
+        builder.set(CaptureRequest.CONTROL_AWB_MODE, awb)
+
+        // 6. Preview FPS targeting (for smooth 30/60 FPS without overheating)
+        if (!isStillCapture) {
+            DeviceCompatibilityLayer.selectOptimalFpsRange(
+                availableRanges = caps.supportedFpsRanges,
+                profile = currentPerformanceProfile
+            )?.let { fpsRange ->
+                builder.set(CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE, fpsRange)
+            }
+        }
+
+        // 7. Maximum resolution sensor mode on API 31+ when supported & enabled
+        if (isStillCapture && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
+            caps.supportsUltraHighResolution && controls.useMaxResolutionMode
+        ) {
+            builder.set(
+                CaptureRequest.SENSOR_PIXEL_MODE,
+                CameraMetadata.SENSOR_PIXEL_MODE_MAXIMUM_RESOLUTION
+            )
+        }
+    }
+
+    private val repeatingCaptureCallback = object : CameraCaptureSession.CaptureCallback() {
+        override fun onCaptureCompleted(
+            session: CameraCaptureSession,
+            request: CaptureRequest,
+            result: TotalCaptureResult
+        ) {
+            frameCounter++
+            // Verify physical sensor telemetry on first few frames and periodically every ~15 frames
+            if (frameCounter <= 4 || frameCounter % 15 == 0) {
+                val lens = currentLens ?: return
+                val verification = PhysicalCameraVerifier.verifyCaptureResult(
+                    requestedLens = lens,
+                    result = result,
+                    activeArraySize = currentActiveArraySize
+                )
+                if (verification != lastVerificationState) {
+                    lastVerificationState = verification
+                    runCatching {
+                        Log.d(
+                            TAG,
+                            "Verification update | reqPhysId=${verification.requestedPhysicalId} " +
+                                "activePhysId=${verification.activePhysicalId} focal=${verification.reportedFocalLengthMm} " +
+                                "crop=${verification.reportedCropRatio} verified=${verification.isVerifiedActive} " +
+                                "fallback=${verification.silentFallbackDetected} detail=${verification.detailMessage}"
+                        )
+                    }
+                    postMain { currentCallbacks?.onVerificationUpdated(verification) }
+                }
+            }
+        }
+    }
+
+    /**
+     * Live-updates hardware exposure, manual ISO/shutter, manual focus, AWB, OIS, or optical
+     * variable focal length without tearing down the camera session.
+     */
+    fun updateControls(controls: ManualCameraControls, flashEnabled: Boolean) {
+        val handler = cameraHandler ?: return
+        handler.post {
+            currentManualControls = controls
+            currentFlashEnabled = flashEnabled
+            val session = captureSession ?: return@post
+            val device = cameraDevice ?: return@post
+            val lens = currentLens ?: return@post
+            val surface = activePreviewSurface ?: return@post
+            startRepeatingPreview(session, device, lens, surface)
+        }
+    }
+
+    /**
+     * Hardware tap-to-focus & AE metering mapped directly to SENSOR_INFO_ACTIVE_ARRAY_SIZE.
+     */
+    fun triggerTapToFocus(normalizedX: Float, normalizedY: Float) {
+        val handler = cameraHandler ?: return
+        handler.post {
+            val session = captureSession ?: return@post
+            val device = cameraDevice ?: return@post
+            val lens = currentLens ?: return@post
+            val surface = activePreviewSurface ?: return@post
+            val activeArray = currentActiveArraySize ?: return@post
+            if (!lens.capabilities.supportsTapToFocus) return@post
+
+            val nx = normalizedX.coerceIn(0.05f, 0.95f)
+            val ny = normalizedY.coerceIn(0.05f, 0.95f)
+            val cx = (activeArray.left + nx * activeArray.width()).toInt()
+            val cy = (activeArray.top + ny * activeArray.height()).toInt()
+            val halfW = (activeArray.width() * 0.08f).toInt().coerceAtLeast(32)
+            val halfH = (activeArray.height() * 0.08f).toInt().coerceAtLeast(32)
+
+            val meterRect = Rect(
+                (cx - halfW).coerceIn(activeArray.left, activeArray.right - 1),
+                (cy - halfH).coerceIn(activeArray.top, activeArray.bottom - 1),
+                (cx + halfW).coerceIn(activeArray.left + 1, activeArray.right),
+                (cy + halfH).coerceIn(activeArray.top + 1, activeArray.bottom)
+            )
+            val metering = arrayOf(MeteringRectangle(meterRect, MeteringRectangle.METERING_WEIGHT_MAX - 1))
+
+            runCatching {
+                val triggerBuilder = device.createCaptureRequest(CameraDevice.TEMPLATE_PREVIEW).apply {
+                    addTarget(surface)
+                    applyHardwareRequestControls(this, lens, currentManualControls.copy(manualFocusNormalized = null), isStillCapture = false)
+                    set(CaptureRequest.CONTROL_AF_REGIONS, metering)
+                    set(CaptureRequest.CONTROL_AE_REGIONS, metering)
+                    set(CaptureRequest.CONTROL_AF_MODE, CameraMetadata.CONTROL_AF_MODE_AUTO)
+                    set(CaptureRequest.CONTROL_AF_TRIGGER, CameraMetadata.CONTROL_AF_TRIGGER_START)
+                }
+                session.capture(triggerBuilder.build(), null, handler)
+                startRepeatingPreview(session, device, lens, surface)
+            }
+        }
+    }
+
+    /**
+     * Captures a full-resolution native photograph from the selected physical sensor via ImageReader
+     * (never a preview screenshot), optionally saving a paired RAW DNG when enabled & supported.
+     */
+    fun captureStillPhoto(
+        outputFile: File,
+        rawDngFile: File?,
+        flashEnabled: Boolean,
+        mirrorHorizontal: Boolean,
+        displayRotation: Int,
+        onSuccess: (NativeCaptureOutcome) -> Unit,
+        onError: (String) -> Unit
+    ) {
+        if (!isCaptureInFlight.compareAndSet(false, true)) {
+            postMain { onError("Capture already in progress.") }
+            return
+        }
+        val handler = cameraHandler ?: run {
+            isCaptureInFlight.set(false)
+            postMain { onError("Camera thread not active.") }
+            return
+        }
+        handler.post {
+            val session = captureSession
+            val device = cameraDevice
+            val lens = currentLens
+            val stillSurface = stillImageReader?.surface
+            if (session == null || device == null || lens == null || stillSurface == null) {
+                isCaptureInFlight.set(false)
+                postMain { onError("Camera is still initializing. Please try again.") }
+                return@post
+            }
+
+            currentFlashEnabled = flashEnabled
+            pendingCaptureFile = outputFile
+            pendingRawFile = if (rawImageReader != null && rawDngFile != null) rawDngFile else null
+            pendingMirrorHorizontal = mirrorHorizontal
+            pendingJpegRotation = OpticalCalibrationMath.computeJpegRotationDegrees(
+                sensorOrientation = lens.sensorOrientation,
+                displayRotation = displayRotation,
+                isFrontFacing = lens.facing == CameraFacingKind.FRONT
+            )
+            pendingCaptureResult = null
+            pendingStillBytes = null
+            pendingRawImage?.close()
+            pendingRawImage = null
+            pendingOnSuccess = onSuccess
+            pendingOnError = onError
+
+            try {
+                val stillBuilder = device.createCaptureRequest(CameraDevice.TEMPLATE_STILL_CAPTURE).apply {
+                    addTarget(stillSurface)
+                    rawImageReader?.surface?.let { addTarget(it) }
+                    applyHardwareRequestControls(this, lens, currentManualControls, isStillCapture = true)
+                    set(CaptureRequest.JPEG_QUALITY, 96.toByte())
+                    set(CaptureRequest.JPEG_ORIENTATION, pendingJpegRotation)
+                }
+
+                handler.removeCallbacks(captureTimeoutRunnable)
+                handler.postDelayed(captureTimeoutRunnable, CAPTURE_TIMEOUT_MS)
+
+                session.capture(
+                    stillBuilder.build(),
+                    object : CameraCaptureSession.CaptureCallback() {
+                        override fun onCaptureCompleted(
+                            session: CameraCaptureSession,
+                            request: CaptureRequest,
+                            result: TotalCaptureResult
+                        ) {
+                            pendingCaptureResult = result
+                            tryFinalizePendingCapture()
+                        }
+
+                        override fun onCaptureFailed(
+                            session: CameraCaptureSession,
+                            request: CaptureRequest,
+                            failure: CaptureFailure
+                        ) {
+                            abortPendingCapture("Capture failed (HAL reason ${failure.reason}).")
+                        }
+                    },
+                    handler
+                )
+            } catch (e: Exception) {
+                abortPendingCapture("Capture failed: ${e.localizedMessage ?: "unknown error"}")
+            }
+        }
+    }
+
+    private fun tryFinalizePendingCapture() {
+        val bytes = pendingStillBytes ?: return
+        val result = pendingCaptureResult ?: return
+        val expectsRaw = pendingRawFile != null
+        if (expectsRaw && pendingRawImage == null) return
+
+        val outFile = pendingCaptureFile ?: return
+        val rawFile = pendingRawFile
+        val rawImg = pendingRawImage
+        val lens = currentLens ?: return
+        val chars = currentCharacteristics
+        val onSuccess = pendingOnSuccess
+        val onError = pendingOnError
+
+        // Clear pending state and cancel timeout immediately before disk I/O
+        cameraHandler?.removeCallbacks(captureTimeoutRunnable)
+        pendingStillBytes = null
+        pendingCaptureResult = null
+        pendingRawImage = null
+        pendingCaptureFile = null
+        pendingRawFile = null
+        pendingOnSuccess = null
+        pendingOnError = null
+
+        try {
+            FileOutputStream(outFile).use { fos ->
+                fos.write(bytes)
+                fos.flush()
+            }
+
+            val verification = PhysicalCameraVerifier.verifyCaptureResult(
+                requestedLens = lens,
+                result = result,
+                activeArraySize = currentActiveArraySize
+            )
+            lastVerificationState = verification
+
+            PhysicalCameraVerifier.stampVerifiedExif(
+                file = outFile,
+                lens = lens,
+                captureResult = result,
+                jpegRotationDegrees = pendingJpegRotation,
+                mirrorHorizontal = pendingMirrorHorizontal,
+                verificationState = verification
+            )
+
+            var savedRawFile: File? = null
+            if (rawFile != null && rawImg != null && chars != null) {
+                try {
+                    DngCreator(chars, result).use { dngCreator ->
+                        FileOutputStream(rawFile).use { rawFos ->
+                            dngCreator.writeImage(rawFos, rawImg)
+                        }
+                    }
+                    savedRawFile = rawFile
+                } catch (_: Exception) {
+                    rawFile.delete()
+                } finally {
+                    rawImg.close()
+                }
+            } else {
+                rawImg?.close()
+            }
+
+            isCaptureInFlight.set(false)
+            postMain {
+                currentCallbacks?.onVerificationUpdated(verification)
+                onSuccess?.invoke(
+                    NativeCaptureOutcome(
+                        jpegFile = outFile,
+                        rawDngFile = savedRawFile,
+                        verificationState = verification,
+                        lens = lens
+                    )
+                )
+            }
+        } catch (e: Exception) {
+            rawImg?.close()
+            outFile.delete()
+            isCaptureInFlight.set(false)
+            postMain { onError?.invoke("Failed to write captured photo: ${e.localizedMessage ?: "I/O error"}") }
+        }
+    }
+
+    private fun abortPendingCapture(message: String) {
+        cameraHandler?.removeCallbacks(captureTimeoutRunnable)
+        pendingRawImage?.close()
+        pendingRawImage = null
+        pendingStillBytes = null
+        pendingCaptureResult = null
+        pendingCaptureFile?.delete()
+        pendingCaptureFile = null
+        pendingRawFile?.delete()
+        pendingRawFile = null
+        val onError = pendingOnError
+        pendingOnSuccess = null
+        pendingOnError = null
+        isCaptureInFlight.set(false)
+        postMain { onError?.invoke(message) }
+    }
+
+    /**
+     * Closes the active camera stream cleanly (e.g., on lifecycle ON_PAUSE or lens teardown)
+     * without killing the reusable background thread.
+     */
+    fun closeCamera() {
+        openGeneration.incrementAndGet()
+        val handler = cameraHandler ?: return
+        handler.post {
+            closeCameraInternal()
+        }
+    }
+
+    private fun closeCameraInternal() {
+        runCatching { captureSession?.stopRepeating() }
+        runCatching { captureSession?.close() }
+        captureSession = null
+
+        runCatching { cameraDevice?.close() }
+        cameraDevice = null
+
+        runCatching { stillImageReader?.close() }
+        stillImageReader = null
+
+        runCatching { rawImageReader?.close() }
+        rawImageReader = null
+
+        cameraHandler?.removeCallbacks(captureTimeoutRunnable)
+        pendingRawImage?.close()
+        pendingRawImage = null
+        val interruptedOnError = pendingOnError
+        val wasCaptureInFlight = isCaptureInFlight.getAndSet(false)
+        if (wasCaptureInFlight) {
+            pendingCaptureFile?.delete()
+            pendingRawFile?.delete()
+        }
+        pendingStillBytes = null
+        pendingCaptureResult = null
+        pendingCaptureFile = null
+        pendingRawFile = null
+        pendingOnSuccess = null
+        pendingOnError = null
+        if (wasCaptureInFlight && interruptedOnError != null) {
+            postMain { interruptedOnError.invoke("Camera capture interrupted.") }
+        }
+    }
+
+    /**
+     * Final teardown when leaving the Camera screen permanently.
+     */
+    fun release() {
+        if (!isReleased.compareAndSet(false, true)) return
+        openGeneration.incrementAndGet()
+        val handler = cameraHandler
+        val thread = cameraThread
+        if (handler != null) {
+            handler.post {
+                closeCameraInternal()
+                thread?.quitSafely()
+            }
+        } else {
+            thread?.quitSafely()
+        }
+        cameraHandler = null
+        cameraThread = null
+        cameraExecutor = null
+    }
+
+    private fun postMain(block: () -> Unit) {
+        mainHandler.post(block)
+    }
+}

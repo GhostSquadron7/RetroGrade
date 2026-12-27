@@ -27,7 +27,7 @@ import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.automirrored.filled.VolumeUp
 import androidx.compose.material.icons.filled.CalendarToday
-import androidx.compose.material.icons.filled.DarkMode
+import androidx.compose.material.icons.filled.CameraAlt
 import androidx.compose.material.icons.filled.PhotoLibrary
 import androidx.compose.material.icons.filled.Replay
 import androidx.compose.material.icons.filled.Shield
@@ -56,6 +56,8 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.BuildConfig
 import com.example.R
 import com.example.audio.SoundAndHapticsEngine
+import com.example.camera.CameraHardwareStateStore
+import com.example.camera.LensDisplayMode
 import com.example.data.local.SettingsRepository
 import com.example.data.local.UserSettings
 import com.example.data.model.PhotoFormat
@@ -74,12 +76,20 @@ fun SettingsScreen(
     soundAndHaptics: SoundAndHapticsEngine,
     onBack: () -> Unit,
     onOpenPrivacyPolicy: () -> Unit,
+    onOpenCameraDiagnostics: () -> Unit = {},
     onReplayOnboarding: () -> Unit,
-    performanceManager: PerformanceManager? = null
+    performanceManager: PerformanceManager? = null,
+    hardwareStateStore: CameraHardwareStateStore? = null
 ) {
     val settings by settingsRepository.settingsFlow.collectAsStateWithLifecycle(initialValue = UserSettings())
     val perfConfig by (performanceManager?.config
         ?: remember { kotlinx.coroutines.flow.MutableStateFlow(PerformanceConfig()) })
+        .collectAsStateWithLifecycle()
+    val hardwareProfile by (hardwareStateStore?.hardwareProfile
+        ?: remember { kotlinx.coroutines.flow.MutableStateFlow(null) })
+        .collectAsStateWithLifecycle()
+    val activePhysicalLens by (hardwareStateStore?.activeLens
+        ?: remember { kotlinx.coroutines.flow.MutableStateFlow(null) })
         .collectAsStateWithLifecycle()
     val scope = rememberCoroutineScope()
 
@@ -211,7 +221,7 @@ fun SettingsScreen(
                 SettingsToggleRow(
                     icon = Icons.Default.PhotoLibrary,
                     title = "Auto-Save to Android Gallery",
-                    subtitle = "Automatically export prints to Pictures/Snapora",
+                    subtitle = "Automatically export prints to Pictures/RetroGrade",
                     checked = settings.autoSaveToDeviceGallery,
                     tag = "setting_autosave_toggle",
                     onCheckedChange = { enabled ->
@@ -229,18 +239,6 @@ fun SettingsScreen(
                     onCheckedChange = { enabled ->
                         soundAndHaptics.playButtonTap()
                         scope.launch { settingsRepository.setMirrorFrontCamera(enabled) }
-                    }
-                )
-                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-                SettingsToggleRow(
-                    icon = Icons.Default.DarkMode,
-                    title = "Darkroom Theme",
-                    subtitle = "Switch between warm vintage cream and darkroom charcoal",
-                    checked = settings.darkThemeEnabled,
-                    tag = "setting_dark_theme_toggle",
-                    onCheckedChange = { enabled ->
-                        soundAndHaptics.playButtonTap()
-                        scope.launch { settingsRepository.setDarkThemeEnabled(enabled) }
                     }
                 )
             }
@@ -301,6 +299,82 @@ fun SettingsScreen(
                 }
             }
 
+            // Camera Hardware Diagnostics & Optical Engine Section
+            SettingsSectionCard(title = "CAMERA HARDWARE INFORMATION") {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable {
+                            soundAndHaptics.playButtonTap()
+                            onOpenCameraDiagnostics()
+                        }
+                        .padding(horizontal = 16.dp, vertical = 14.dp)
+                        .testTag("settings_camera_diagnostics_button"),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.CameraAlt,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(22.dp)
+                    )
+                    Spacer(modifier = Modifier.width(14.dp))
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = stringResource(R.string.camera_diagnostics_title),
+                            style = MaterialTheme.typography.titleMedium,
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                        val summaryLine = hardwareProfile?.let { prof ->
+                            val rearVerified = prof.verifiedRearLenses.size
+                            val activePart = activePhysicalLens?.let { " • Active: ${it.magnificationLabel}" } ?: ""
+                            "${prof.highestHardwareLevelLabel} • $rearVerified verified rear lens${if (rearVerified == 1) "" else "es"}$activePart"
+                        } ?: "Inspect Camera2 sensors, focal lengths, OIS/RAW & export report"
+                        Text(
+                            text = summaryLine,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+
+                Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp)) {
+                    Text(
+                        text = "Optical Lens Selector Labels",
+                        style = MaterialTheme.typography.titleMedium,
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
+                    Spacer(modifier = Modifier.height(6.dp))
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        FilterChip(
+                            selected = settings.lensDisplayMode == LensDisplayMode.MAGNIFICATION,
+                            onClick = {
+                                soundAndHaptics.playButtonTap()
+                                scope.launch { settingsRepository.setLensDisplayMode(LensDisplayMode.MAGNIFICATION) }
+                            },
+                            label = { Text("Optical Zoom (0.5× / 1× / 3×)") },
+                            modifier = Modifier.testTag("setting_lens_mode_magnification")
+                        )
+                        FilterChip(
+                            selected = settings.lensDisplayMode == LensDisplayMode.FOCAL_LENGTH_MM,
+                            onClick = {
+                                soundAndHaptics.playButtonTap()
+                                scope.launch { settingsRepository.setLensDisplayMode(LensDisplayMode.FOCAL_LENGTH_MM) }
+                            },
+                            label = { Text("Focal Length (24mm)") },
+                            modifier = Modifier.testTag("setting_lens_mode_focal_mm")
+                        )
+                    }
+                }
+            }
+
             // Development-Only Camera Testing Mode (completely omitted in production release builds)
             if (BuildConfig.DEBUG) {
                 CameraTestingModeSection(
@@ -316,6 +390,10 @@ fun SettingsScreen(
                     onResetToNormalCamera = {
                         soundAndHaptics.playButtonTap()
                         scope.launch { settingsRepository.setCameraTestingModeEnabled(false) }
+                    },
+                    onToggleEmulatorLensDemo = { enabled ->
+                        soundAndHaptics.playButtonTap()
+                        scope.launch { settingsRepository.setEmulatorLensDemoEnabled(enabled) }
                     }
                 )
             }
@@ -386,7 +464,7 @@ fun SettingsScreen(
                             color = MaterialTheme.colorScheme.onSurface
                         )
                         Text(
-                            text = "View the Snapora instant camera tour again",
+                            text = "View the RetroGrade instant camera tour again",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -413,7 +491,7 @@ fun SettingsScreen(
                     SnaporaRainbowStripe(stripeWidth = 4.dp, stripeHeight = 20.dp, horizontal = true)
                     Spacer(modifier = Modifier.height(10.dp))
                     Text(
-                        text = "Snapora v${BuildConfig.VERSION_NAME}",
+                        text = "RetroGrade v${BuildConfig.VERSION_NAME}",
                         style = MaterialTheme.typography.titleMedium,
                         color = MaterialTheme.colorScheme.onSurface
                     )

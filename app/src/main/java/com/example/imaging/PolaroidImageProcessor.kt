@@ -164,6 +164,7 @@ class PolaroidImageProcessor(private val context: Context) {
         }
 
         // 2. Crop according to user crop preset or target format window ratio
+        val resolvedGrading = editState.resolveGradingParams()
         var cropped: Bitmap? = null
         val outBitmap: Bitmap
         try {
@@ -173,14 +174,12 @@ class PolaroidImageProcessor(private val context: Context) {
                 rotated.recycle()
             }
 
-            outBitmap = createBitmap(cropped.width, cropped.height)
-            val canvas = Canvas(outBitmap)
-
-            // 3. Apply combined ColorMatrix (exposure + brightness + contrast + saturation + vintage film)
-            val colorPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG).apply {
-                colorFilter = ColorMatrixColorFilter(buildCombinedColorMatrix(editState))
-            }
-            canvas.drawBitmap(cropped, 0f, 0f, colorPaint)
+            // 3. Apply unified AnalogGradingEngine (identical math to the live GPU CameraX shader)
+            outBitmap = AnalogGradingEngine.applyGrading(
+                source = cropped,
+                params = resolvedGrading,
+                includeVignette = false
+            )
         } finally {
             if (rotated !== source && rotated !== cropped && !rotated.isRecycled) {
                 rotated.recycle()
@@ -191,14 +190,14 @@ class PolaroidImageProcessor(private val context: Context) {
         }
         val canvas = Canvas(outBitmap)
 
-        // 4. Film grain
-        if (editState.grain > 0.01f) {
-            drawFilmGrain(canvas, outBitmap.width, outBitmap.height, editState.grain)
+        // 4. Film grain (combined preset + user adjustment)
+        if (resolvedGrading.grain > 0.01f) {
+            drawFilmGrain(canvas, outBitmap.width, outBitmap.height, resolvedGrading.grain)
         }
 
-        // 5. Radial vignette
-        if (editState.vignette > 0.01f) {
-            drawVignette(canvas, outBitmap.width, outBitmap.height, editState.vignette)
+        // 5. Radial vignette (combined preset + user adjustment)
+        if (resolvedGrading.vignette > 0.01f) {
+            drawVignette(canvas, outBitmap.width, outBitmap.height, resolvedGrading.vignette)
         }
 
         // 6. Retro date stamp in corner of the photo window
@@ -322,9 +321,16 @@ class PolaroidImageProcessor(private val context: Context) {
         editState: PhotoEditState
     ): Bitmap {
         val style = editState.frameStyle
-        val frameW = innerPhoto.width.coerceAtMost(1080)
-        val frameH = (frameW / 1.25f).roundToInt()
-        val scaledBase = innerPhoto.scale(frameW, frameH)
+        val croppedForStrip = centerCropToAspectRatio(innerPhoto, 1.25f)
+        val frameW = croppedForStrip.width.coerceAtMost(1080)
+        val frameH = (frameW / 1.25f).roundToInt().coerceAtLeast(1)
+        val scaledBase = try {
+            croppedForStrip.scale(frameW, frameH)
+        } finally {
+            if (croppedForStrip !== innerPhoto && !croppedForStrip.isRecycled) {
+                croppedForStrip.recycle()
+            }
+        }
 
         val sidePad = (frameW * 0.09f).roundToInt().coerceAtLeast(18)
         val topPad = (frameW * 0.08f).roundToInt().coerceAtLeast(18)
@@ -391,8 +397,8 @@ class PolaroidImageProcessor(private val context: Context) {
         }
         val canvas = Canvas(strip)
 
-        // Bottom caption or Snapora photobooth mark
-        val captionText = editState.caption.trim().ifEmpty { "SNAPORA" }
+        // Bottom caption or RetroGrade photobooth mark
+        val captionText = editState.caption.trim().ifEmpty { "RetroGrade" }
         drawCaption(
             canvas = canvas,
             caption = captionText,

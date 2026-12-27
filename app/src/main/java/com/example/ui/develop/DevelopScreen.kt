@@ -294,7 +294,7 @@ fun DevelopScreen(
                                 activeColor = if (uiState.isFullyDeveloped) BotanicalSage else MustardGold
                             )
                             Text(
-                                text = "SNAPORA FILM ROLLER",
+                                text = "RETROGRADE FILM ROLLER",
                                 fontFamily = JetBrainsMonoFamily,
                                 fontSize = 10.sp,
                                 color = Color(0xFFD8CEC2)
@@ -512,7 +512,6 @@ private fun DevelopingPolaroidCard(
     }
 
     val photoAspect = when (format) {
-        PhotoFormat.CLASSIC_POLAROID,
         PhotoFormat.SQUARE_INSTANT -> 1f
         PhotoFormat.MINI_POLAROID,
         PhotoFormat.STANDARD_PHOTO -> 0.75f

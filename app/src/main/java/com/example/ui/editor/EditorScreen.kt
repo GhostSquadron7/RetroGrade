@@ -2,6 +2,7 @@ package com.example.ui.editor
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -28,6 +29,7 @@ import androidx.compose.material.icons.automirrored.filled.Redo
 import androidx.compose.material.icons.automirrored.filled.Undo
 import androidx.compose.material.icons.filled.Brush
 import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.Compare
 import androidx.compose.material.icons.filled.CropRotate
 import androidx.compose.material.icons.filled.EmojiEmotions
 import androidx.compose.material.icons.filled.FilterVintage
@@ -49,29 +51,41 @@ import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.R
+import com.example.imaging.PresetThumbnailCache
+import com.example.ui.components.PresetBrowserBottomSheet
 import com.example.ui.theme.TerracottaCoral
 
 @Composable
 fun EditorScreen(
     viewModel: EditorViewModel,
+    presetThumbnailCache: PresetThumbnailCache,
     onBack: () -> Unit,
     onSaved: () -> Unit
 ) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
+    val userSettings by viewModel.settings.collectAsStateWithLifecycle()
     val performanceConfig by viewModel.performanceConfig.collectAsStateWithLifecycle()
     val snackbarHostState = remember { SnackbarHostState() }
+    var showPresetBrowser by remember { mutableStateOf(false) }
+
+    val thumbSourceKey = remember(uiState.photo?.id, uiState.photo?.updatedAt) {
+        "editor_${uiState.photo?.id ?: 0L}"
+    }
 
     LaunchedEffect(uiState.errorMessage, uiState.photo) {
         val msg = uiState.errorMessage
@@ -94,7 +108,7 @@ fun EditorScreen(
             .imePadding(),
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
-        // Top Toolbar: Back, Undo, Redo, Save
+        // Top Toolbar: Back, Compare (Hold), Undo, Redo, Save
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -124,6 +138,38 @@ fun EditorScreen(
             }
 
             Row(verticalAlignment = Alignment.CenterVertically) {
+                // Press-and-hold Original vs Edited compare control
+                Box(
+                    modifier = Modifier
+                        .size(48.dp)
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(
+                            if (uiState.isComparingOriginal) TerracottaCoral.copy(alpha = 0.16f)
+                            else Color.Transparent
+                        )
+                        .pointerInput(uiState.originalCompareBitmap) {
+                            detectTapGestures(
+                                onPress = {
+                                    viewModel.setComparingOriginal(true)
+                                    try {
+                                        tryAwaitRelease()
+                                    } finally {
+                                        viewModel.setComparingOriginal(false)
+                                    }
+                                }
+                            )
+                        }
+                        .testTag("editor_compare_button"),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Compare,
+                        contentDescription = "Hold to compare original photo",
+                        tint = if (uiState.isComparingOriginal) TerracottaCoral else MaterialTheme.colorScheme.onBackground,
+                        modifier = Modifier.size(22.dp)
+                    )
+                }
+
                 IconButton(
                     onClick = { viewModel.undo() },
                     enabled = uiState.canUndo,
@@ -197,6 +243,9 @@ fun EditorScreen(
                 else -> {
                     EditorCanvasPreview(
                         bitmap = uiState.previewBitmap,
+                        originalBitmap = uiState.originalCompareBitmap,
+                        isComparingOriginal = uiState.isComparingOriginal,
+                        onCompareHoldChanged = { viewModel.setComparingOriginal(it) },
                         editState = uiState.editState,
                         activeTab = uiState.activeTab,
                         activeStroke = uiState.activeStroke,
@@ -230,12 +279,24 @@ fun EditorScreen(
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .heightIn(min = 124.dp, max = 210.dp)
+                        .heightIn(min = 148.dp, max = 236.dp)
                 ) {
                     when (uiState.activeTab) {
-                        EditorTab.FILTERS -> FiltersToolPanel(
-                            selectedFilter = uiState.editState.filter,
-                            onSelectFilter = { viewModel.selectFilter(it) }
+                        EditorTab.FILTERS -> PresetsToolPanel(
+                            editState = uiState.editState,
+                            activeCategory = uiState.activePresetCategory,
+                            favoriteIds = userSettings.favoritePresetIds,
+                            recentIds = userSettings.recentPresetIds,
+                            thumbnailCache = presetThumbnailCache,
+                            sourceKey = thumbSourceKey,
+                            sourceBitmap = uiState.editorThumbBase,
+                            onSelectCategory = { viewModel.selectPresetCategory(it) },
+                            onSelectPreset = { viewModel.selectPreset(it) },
+                            onIntensityChange = { v ->
+                                viewModel.updateAdjustmentLive { it.copy(presetIntensity = v) }
+                            },
+                            onIntensityFinish = { viewModel.finishAdjustmentDrag() },
+                            onOpenBrowser = { showPresetBrowser = true }
                         )
                         EditorTab.ADJUST -> AdjustToolPanel(
                             editState = uiState.editState,
@@ -317,6 +378,24 @@ fun EditorScreen(
             .navigationBarsPadding()
             .padding(bottom = 16.dp)
     )
+
+    if (showPresetBrowser) {
+        PresetBrowserBottomSheet(
+            selectedPresetId = uiState.editState.resolvedPreset().id,
+            activeCategory = uiState.activePresetCategory,
+            searchQuery = uiState.presetSearchQuery,
+            favoriteIds = userSettings.favoritePresetIds,
+            recentIds = userSettings.recentPresetIds,
+            thumbnailCache = presetThumbnailCache,
+            sourceKey = thumbSourceKey,
+            sourceBitmap = uiState.editorThumbBase,
+            onSelectCategory = { viewModel.selectPresetCategory(it) },
+            onSearchQueryChange = { viewModel.updatePresetSearchQuery(it) },
+            onSelectPreset = { viewModel.selectPreset(it) },
+            onToggleFavorite = { viewModel.toggleFavoritePreset(it) },
+            onDismiss = { showPresetBrowser = false }
+        )
+    }
     }
 }
 

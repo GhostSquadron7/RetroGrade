@@ -7,7 +7,7 @@ import androidx.room.RoomDatabase
 import androidx.room.migration.Migration
 import androidx.sqlite.db.SupportSQLiteDatabase
 
-@Database(entities = [PhotoEntity::class], version = 2, exportSchema = false)
+@Database(entities = [PhotoEntity::class], version = 3, exportSchema = false)
 abstract class SnaporaDatabase : RoomDatabase() {
     abstract fun photoDao(): PhotoDao
 
@@ -16,6 +16,12 @@ abstract class SnaporaDatabase : RoomDatabase() {
             override fun migrate(db: SupportSQLiteDatabase) {
                 db.execSQL("CREATE INDEX IF NOT EXISTS `index_photos_createdAt` ON `photos` (`createdAt`)")
                 db.execSQL("CREATE INDEX IF NOT EXISTS `index_photos_isFavorite_createdAt` ON `photos` (`isFavorite`, `createdAt`)")
+            }
+        }
+
+        val MIGRATION_2_3 = object : Migration(2, 3) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE `photos` ADD COLUMN `editStateJson` TEXT NOT NULL DEFAULT ''")
             }
         }
 
@@ -29,7 +35,7 @@ abstract class SnaporaDatabase : RoomDatabase() {
                     SnaporaDatabase::class.java,
                     "snapora_local.db"
                 )
-                    .addMigrations(MIGRATION_1_2)
+                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3)
                     .build()
                     .also { INSTANCE = it }
             }

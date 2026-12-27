@@ -26,9 +26,9 @@ import org.robolectric.annotation.Config
 class SnaporaImageEngineTest {
 
     @Test
-    fun `app name matches Snapora branding`() {
+    fun `app name matches RetroGrade branding`() {
         val context = ApplicationProvider.getApplicationContext<Context>()
-        assertEquals("Snapora", context.getString(R.string.app_name))
+        assertEquals("RetroGrade", context.getString(R.string.app_name))
     }
 
     @Test
@@ -46,7 +46,7 @@ class SnaporaImageEngineTest {
             saturation = 1.1f,
             grain = 0.2f,
             vignette = 0.25f,
-            format = PhotoFormat.CLASSIC_POLAROID,
+            format = PhotoFormat.SQUARE_INSTANT,
             frameStyle = PolaroidFrameStyle.CLASSIC_WHITE,
             caption = "Summer breeze",
             stickers = listOf(StickerOverlay(emoji = "✨", xFraction = 0.5f, yFraction = 0.5f)),

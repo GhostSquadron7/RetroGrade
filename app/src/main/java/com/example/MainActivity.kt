@@ -1,12 +1,17 @@
 package com.example
 
+import android.app.UiModeManager
+import android.content.res.Configuration
+import android.graphics.Color as AndroidColor
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.view.WindowManager
 import androidx.activity.ComponentActivity
+import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.core.view.WindowCompat
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
@@ -38,6 +43,7 @@ import com.example.ui.gallery.GalleryViewModel
 import com.example.ui.gallery.PhotoDetailScreen
 import com.example.ui.screens.AnimatedSplashOverlay
 import com.example.ui.screens.OnboardingScreen
+import com.example.ui.settings.CameraHardwareDiagnosticsScreen
 import com.example.ui.settings.PrivacyPolicyScreen
 import com.example.ui.settings.SettingsScreen
 import com.example.ui.theme.SnaporaTheme
@@ -52,6 +58,7 @@ object SnaporaRoutes {
     const val GALLERY = "gallery"
     const val PHOTO_DETAIL = "photo_detail/{photoId}"
     const val SETTINGS = "settings"
+    const val CAMERA_DIAGNOSTICS = "camera_diagnostics"
     const val PRIVACY = "privacy"
 
     fun developRoute(path: String, format: PhotoFormat, filter: FilmFilter): String =
@@ -65,8 +72,19 @@ class MainActivity : ComponentActivity() {
     private lateinit var appContainer: AppContainer
 
     override fun onCreate(savedInstanceState: Bundle?) {
+        enforcePermanentLightNightMode()
         super.onCreate(savedInstanceState)
-        enableEdgeToEdge()
+        enableEdgeToEdge(
+            statusBarStyle = SystemBarStyle.light(
+                scrim = AndroidColor.TRANSPARENT,
+                darkScrim = AndroidColor.TRANSPARENT
+            ),
+            navigationBarStyle = SystemBarStyle.light(
+                scrim = AndroidColor.TRANSPARENT,
+                darkScrim = AndroidColor.TRANSPARENT
+            )
+        )
+        enforceLightSystemChrome()
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
             window.attributes = window.attributes.apply {
                 layoutInDisplayCutoutMode =
@@ -78,6 +96,43 @@ class MainActivity : ComponentActivity() {
 
         setContent {
             SnaporaApp(appContainer = appContainer)
+        }
+    }
+
+    override fun onResume() {
+        super.onResume()
+        enforceLightSystemChrome()
+    }
+
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        if (hasFocus) {
+            enforceLightSystemChrome()
+        }
+    }
+
+    override fun onConfigurationChanged(newConfig: Configuration) {
+        super.onConfigurationChanged(newConfig)
+        enforcePermanentLightNightMode()
+        enforceLightSystemChrome()
+    }
+
+    private fun enforcePermanentLightNightMode() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            runCatching {
+                getSystemService(UiModeManager::class.java)
+                    ?.setApplicationNightMode(UiModeManager.MODE_NIGHT_NO)
+            }
+        }
+    }
+
+    private fun enforceLightSystemChrome() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            window.decorView.isForceDarkAllowed = false
+        }
+        WindowCompat.getInsetsController(window, window.decorView).apply {
+            isAppearanceLightStatusBars = true
+            isAppearanceLightNavigationBars = true
         }
     }
 }
@@ -92,6 +147,7 @@ fun SnaporaApp(appContainer: AppContainer) {
     var showSplash by remember { mutableStateOf(true) }
 
     LaunchedEffect(Unit) {
+        runCatching { appContainer.settingsRepository.migrateLegacyPreferencesIfNeeded() }
         val loaded = appContainer.settingsRepository.settingsFlow.first()
         appContainer.soundAndHaptics.soundEnabled = loaded.soundEnabled
         appContainer.soundAndHaptics.hapticsEnabled = loaded.hapticsEnabled
@@ -109,7 +165,7 @@ fun SnaporaApp(appContainer: AppContainer) {
         appContainer.soundAndHaptics.hapticsEnabled = settings.hapticsEnabled
     }
 
-    SnaporaTheme(darkTheme = settings.darkThemeEnabled) {
+    SnaporaTheme {
         Box(modifier = Modifier.fillMaxSize()) {
             val startRoute = initialStartRoute
             if (startRoute != null) {
@@ -141,11 +197,13 @@ fun SnaporaApp(appContainer: AppContainer) {
                                 settingsRepository = appContainer.settingsRepository,
                                 imageProcessor = appContainer.imageProcessor,
                                 soundAndHaptics = appContainer.soundAndHaptics,
-                                performanceManager = appContainer.performanceManager
+                                performanceManager = appContainer.performanceManager,
+                                hardwareStateStore = appContainer.cameraHardwareStateStore
                             )
                         )
                         CameraScreen(
                             viewModel = cameraViewModel,
+                            presetThumbnailCache = appContainer.presetThumbnailCache,
                             onOpenGallery = {
                                 navController.navigate(SnaporaRoutes.GALLERY)
                             },
@@ -162,7 +220,7 @@ fun SnaporaApp(appContainer: AppContainer) {
                         route = SnaporaRoutes.DEVELOP,
                         arguments = listOf(
                             navArgument("path") { type = NavType.StringType; defaultValue = "" },
-                            navArgument("format") { type = NavType.StringType; defaultValue = PhotoFormat.CLASSIC_POLAROID.name },
+                            navArgument("format") { type = NavType.StringType; defaultValue = PhotoFormat.SQUARE_INSTANT.name },
                             navArgument("filter") { type = NavType.StringType; defaultValue = FilmFilter.POLAROID_600.name }
                         )
                     ) { backStackEntry ->
@@ -210,11 +268,14 @@ fun SnaporaApp(appContainer: AppContainer) {
                                 photoRepository = appContainer.photoRepository,
                                 imageProcessor = appContainer.imageProcessor,
                                 soundAndHaptics = appContainer.soundAndHaptics,
-                                performanceManager = appContainer.performanceManager
+                                performanceManager = appContainer.performanceManager,
+                                settingsRepository = appContainer.settingsRepository,
+                                presetThumbnailCache = appContainer.presetThumbnailCache
                             )
                         )
                         EditorScreen(
                             viewModel = editorViewModel,
+                            presetThumbnailCache = appContainer.presetThumbnailCache,
                             onBack = { navController.popBackStack() },
                             onSaved = {
                                 val cameFromDetail = navController.previousBackStackEntry
@@ -289,10 +350,22 @@ fun SnaporaApp(appContainer: AppContainer) {
                             onOpenPrivacyPolicy = {
                                 navController.navigate(SnaporaRoutes.PRIVACY)
                             },
+                            onOpenCameraDiagnostics = {
+                                navController.navigate(SnaporaRoutes.CAMERA_DIAGNOSTICS)
+                            },
                             onReplayOnboarding = {
                                 navController.navigate(SnaporaRoutes.ONBOARDING)
                             },
-                            performanceManager = appContainer.performanceManager
+                            performanceManager = appContainer.performanceManager,
+                            hardwareStateStore = appContainer.cameraHardwareStateStore
+                        )
+                    }
+
+                    composable(SnaporaRoutes.CAMERA_DIAGNOSTICS) {
+                        CameraHardwareDiagnosticsScreen(
+                            hardwareStateStore = appContainer.cameraHardwareStateStore,
+                            soundAndHaptics = appContainer.soundAndHaptics,
+                            onBack = { navController.popBackStack() }
                         )
                     }
 

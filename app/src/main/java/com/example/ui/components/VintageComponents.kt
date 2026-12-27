@@ -82,11 +82,13 @@ fun SnaporaWordmark(
         SnaporaRainbowStripe(stripeWidth = 4.dp, stripeHeight = 16.dp)
         Spacer(modifier = Modifier.width(8.dp))
         Text(
-            text = "SNAPORA",
+            text = "RetroGrade",
             fontFamily = PlayfairDisplayFamily,
             fontWeight = FontWeight.Bold,
             fontSize = fontSizeSp.sp,
-            letterSpacing = 2.sp,
+            letterSpacing = 0.8.sp,
+            maxLines = 1,
+            softWrap = false,
             color = textColor
         )
     }

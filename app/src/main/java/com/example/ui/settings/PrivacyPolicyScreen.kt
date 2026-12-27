@@ -76,19 +76,19 @@ fun PrivacyPolicyScreen(
         ) {
             PrivacySectionCard(
                 heading = "1. Everything Stays on Your Device",
-                body = "Snapora is designed as a 100% offline instant photography camera. Every photograph you capture, develop, edit, caption, or save is processed exclusively on your Android device. Snapora does not request internet access and never uploads your photos to any server or cloud."
+                body = "RetroGrade is designed as a 100% offline instant photography camera. Every photograph you capture, develop, edit, caption, or save is processed exclusively on your Android device. RetroGrade does not request internet access and never uploads your photos to any server or cloud."
             )
             PrivacySectionCard(
                 heading = "2. Zero Accounts, Tracking, or Ads",
-                body = "Snapora requires no account registration, email, or login. The app contains no analytics SDKs, no advertising networks, no telemetry, no paywalls, and no third-party payment systems."
+                body = "RetroGrade requires no account registration, email, or login. The app contains no analytics SDKs, no advertising networks, no telemetry, no paywalls, and no third-party payment systems."
             )
             PrivacySectionCard(
                 heading = "3. Minimal Permissions Used",
-                body = "• Camera: Requested only when you capture photos through the viewfinder.\n• Vibration: Used for optional tactile shutter, ejection, and shake-to-develop feedback.\n• Android Photo Picker & MediaStore: Used without broad storage permissions so you can safely import photos or export finished prints to Pictures/Snapora."
+                body = "• Camera: Requested only when you capture photos through the viewfinder.\n• Vibration: Used for optional tactile shutter, ejection, and shake-to-develop feedback.\n• Android Photo Picker & MediaStore: Used without broad storage permissions so you can safely import photos or export finished prints to Pictures/RetroGrade."
             )
             PrivacySectionCard(
                 heading = "4. Full Control Over Your Photos",
-                body = "Your prints and original captures are stored in Snapora's private local storage on your phone. Deleting a photo in Snapora immediately and permanently removes both the database record and the image files from your device."
+                body = "Your prints and original captures are stored in RetroGrade's private local storage on your phone. Deleting a photo in RetroGrade immediately and permanently removes both the database record and the image files from your device."
             )
             Spacer(modifier = Modifier.height(16.dp))
         }

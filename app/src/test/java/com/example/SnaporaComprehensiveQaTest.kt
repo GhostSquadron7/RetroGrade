@@ -258,7 +258,7 @@ class SnaporaComprehensiveQaTest {
         val rawFile = createSampleJpegFile("repo_orig.jpg")
         val savedResult = photoRepository.saveCapturedPhoto(
             originalFile = rawFile,
-            format = PhotoFormat.CLASSIC_POLAROID,
+            format = PhotoFormat.SQUARE_INSTANT,
             filter = FilmFilter.POLAROID_600,
             frameStyle = PolaroidFrameStyle.CLASSIC_WHITE,
             caption = "Golden hour",
@@ -385,7 +385,7 @@ class SnaporaComprehensiveQaTest {
         val rawFile = createSampleJpegFile("editor_source.jpg")
         val saved = photoRepository.saveCapturedPhoto(
             originalFile = rawFile,
-            format = PhotoFormat.CLASSIC_POLAROID,
+            format = PhotoFormat.SQUARE_INSTANT,
             filter = FilmFilter.POLAROID_600,
             frameStyle = PolaroidFrameStyle.CLASSIC_WHITE,
             caption = "",
@@ -448,7 +448,7 @@ class SnaporaComprehensiveQaTest {
         val f1 = createSampleJpegFile("g1.jpg")
         val p1 = photoRepository.saveCapturedPhoto(
             originalFile = f1,
-            format = PhotoFormat.CLASSIC_POLAROID,
+            format = PhotoFormat.SQUARE_INSTANT,
             filter = FilmFilter.POLAROID_600,
             frameStyle = PolaroidFrameStyle.CLASSIC_WHITE,
             caption = "First",
@@ -506,7 +506,6 @@ class SnaporaComprehensiveQaTest {
         settingsRepository.setMirrorFrontCamera(false)
         settingsRepository.setShowDateStamp(false)
         settingsRepository.setAutoSaveToDeviceGallery(true)
-        settingsRepository.setDarkThemeEnabled(true)
         settingsRepository.setDefaultFormat(PhotoFormat.VERTICAL_STRIP)
 
         val loaded = settingsRepository.settingsFlow.first()
@@ -517,7 +516,6 @@ class SnaporaComprehensiveQaTest {
         assertFalse(loaded.mirrorFrontCamera)
         assertFalse(loaded.showDateStamp)
         assertTrue(loaded.autoSaveToDeviceGallery)
-        assertTrue(loaded.darkThemeEnabled)
         assertEquals(PhotoFormat.VERTICAL_STRIP, loaded.defaultFormat)
     }
 }

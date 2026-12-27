@@ -51,13 +51,19 @@ import com.example.data.model.PhotoEditState
 import com.example.data.model.PhotoFormat
 import com.example.performance.PerformanceConfig
 import com.example.ui.theme.CaveatHandwritingFamily
+import com.example.ui.theme.JetBrainsMonoFamily
+import com.example.ui.theme.MustardGold
+import com.example.ui.theme.PaperIvory
 import com.example.ui.theme.PlusJakartaSansFamily
 import com.example.ui.theme.TerracottaCoral
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontWeight
 import kotlin.math.roundToInt
 
 /**
  * Interactive Polaroid print preview supporting live drawing strokes,
- * draggable stickers, draggable custom text overlays, and live Polaroid border & caption.
+ * draggable stickers, draggable custom text overlays, press-and-hold Original compare,
+ * and live Polaroid border & caption.
  */
 @Composable
 fun EditorCanvasPreview(
@@ -75,6 +81,9 @@ fun EditorCanvasPreview(
     onAppendStroke: (NormalizedPoint) -> Unit,
     onFinishStroke: () -> Unit,
     modifier: Modifier = Modifier,
+    originalBitmap: Bitmap? = null,
+    isComparingOriginal: Boolean = false,
+    onCompareHoldChanged: (Boolean) -> Unit = {},
     onOverlayDragStart: () -> Unit = {},
     performanceConfig: PerformanceConfig = PerformanceConfig()
 ) {
@@ -82,8 +91,14 @@ fun EditorCanvasPreview(
     val frameStyle = editState.frameStyle
     val isBorderless = format == PhotoFormat.STANDARD_PHOTO
     val photoAspect = editState.cropPreset.ratio ?: format.imageAspectRatio
-    // Cache ImageBitmap wrapper once per rendered bitmap to avoid allocations during drag/draw recompositions
-    val cachedImageBitmap = remember(bitmap) { bitmap?.asImageBitmap() }
+    // Cache ImageBitmap wrappers once per rendered bitmap to avoid allocations during drag/draw recompositions
+    val cachedEditedBitmap = remember(bitmap) { bitmap?.asImageBitmap() }
+    val cachedOriginalBitmap = remember(originalBitmap) { originalBitmap?.asImageBitmap() }
+    val activeDisplayBitmap = if (isComparingOriginal && cachedOriginalBitmap != null) {
+        cachedOriginalBitmap
+    } else {
+        cachedEditedBitmap
+    }
 
     Surface(
         shape = RoundedCornerShape(if (isBorderless) 12.dp else 8.dp),
@@ -110,7 +125,9 @@ fun EditorCanvasPreview(
             if (format.isStrip) {
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     InteractivePhotoSurface(
-                        imageBitmap = cachedImageBitmap,
+                        imageBitmap = activeDisplayBitmap,
+                        isComparingOriginal = isComparingOriginal,
+                        onCompareHoldChanged = onCompareHoldChanged,
                         aspectRatio = 1.25f,
                         editState = editState,
                         activeTab = activeTab,
@@ -135,9 +152,9 @@ fun EditorCanvasPreview(
                                 .clip(RoundedCornerShape(2.dp))
                                 .background(Color(0xFF1F1C1A))
                         ) {
-                            if (cachedImageBitmap != null) {
+                            if (activeDisplayBitmap != null) {
                                 Image(
-                                    bitmap = cachedImageBitmap,
+                                    bitmap = activeDisplayBitmap,
                                     contentDescription = null,
                                     contentScale = ContentScale.Crop,
                                     modifier = Modifier.fillMaxSize()
@@ -148,7 +165,9 @@ fun EditorCanvasPreview(
                 }
             } else {
                 InteractivePhotoSurface(
-                    imageBitmap = cachedImageBitmap,
+                    imageBitmap = activeDisplayBitmap,
+                    isComparingOriginal = isComparingOriginal,
+                    onCompareHoldChanged = onCompareHoldChanged,
                     aspectRatio = photoAspect.coerceIn(0.56f, 1.5f),
                     editState = editState,
                     activeTab = activeTab,
@@ -175,7 +194,7 @@ fun EditorCanvasPreview(
                     contentAlignment = Alignment.Center
                 ) {
                     Text(
-                        text = editState.caption.ifBlank { if (format.isStrip) "SNAPORA" else "" },
+                        text = editState.caption.ifBlank { if (format.isStrip) "RetroGrade" else "" },
                         fontFamily = CaveatHandwritingFamily,
                         fontSize = 23.sp,
                         color = frameStyle.inkComposeColor,
@@ -191,6 +210,8 @@ fun EditorCanvasPreview(
 @Composable
 private fun InteractivePhotoSurface(
     imageBitmap: ImageBitmap?,
+    isComparingOriginal: Boolean,
+    onCompareHoldChanged: (Boolean) -> Unit,
     aspectRatio: Float,
     editState: PhotoEditState,
     activeTab: EditorTab,
@@ -217,6 +238,19 @@ private fun InteractivePhotoSurface(
             .clip(RoundedCornerShape(3.dp))
             .background(Color(0xFF1D1A18))
             .onSizeChanged { boxSize = it }
+            .pointerInput(isDrawMode) {
+                if (isDrawMode) return@pointerInput
+                detectTapGestures(
+                    onPress = {
+                        onCompareHoldChanged(true)
+                        try {
+                            tryAwaitRelease()
+                        } finally {
+                            onCompareHoldChanged(false)
+                        }
+                    }
+                )
+            }
             .pointerInput(isDrawMode, boxSize) {
                 if (!isDrawMode) return@pointerInput
                 detectDragGestures(
@@ -249,10 +283,31 @@ private fun InteractivePhotoSurface(
         if (imageBitmap != null) {
             Image(
                 bitmap = imageBitmap,
-                contentDescription = "Photo editor preview",
+                contentDescription = if (isComparingOriginal) "Original unedited photo" else "Photo editor preview",
                 contentScale = ContentScale.Crop,
                 modifier = Modifier.fillMaxSize()
             )
+        }
+
+        if (isComparingOriginal) {
+            Box(
+                modifier = Modifier
+                    .align(Alignment.TopStart)
+                    .padding(8.dp)
+                    .clip(RoundedCornerShape(8.dp))
+                    .background(Color.Black.copy(alpha = 0.72f))
+                    .border(0.75.dp, MustardGold.copy(alpha = 0.8f), RoundedCornerShape(8.dp))
+                    .padding(horizontal = 8.dp, vertical = 4.dp)
+                    .testTag("editor_original_compare_badge")
+            ) {
+                Text(
+                    text = "ORIGINAL",
+                    fontFamily = JetBrainsMonoFamily,
+                    fontSize = 10.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = PaperIvory
+                )
+            }
         }
 
         // Freehand drawing strokes layer

@@ -2,10 +2,12 @@ package com.example
 
 import android.content.Context
 import com.example.audio.SoundAndHapticsEngine
+import com.example.camera.CameraHardwareStateStore
 import com.example.data.local.PhotoRepository
 import com.example.data.local.SettingsRepository
 import com.example.data.local.SnaporaDatabase
 import com.example.imaging.PolaroidImageProcessor
+import com.example.imaging.PresetThumbnailCache
 import com.example.performance.PerformanceManager
 
 /**
@@ -17,11 +19,15 @@ class AppContainer(context: Context) {
 
     val performanceManager: PerformanceManager by lazy { PerformanceManager(appContext) }
     val settingsRepository: SettingsRepository by lazy { SettingsRepository(appContext) }
+    val cameraHardwareStateStore: CameraHardwareStateStore by lazy { CameraHardwareStateStore() }
     private val soundAndHapticsDelegate = lazy { SoundAndHapticsEngine(appContext) }
     val soundAndHaptics: SoundAndHapticsEngine by soundAndHapticsDelegate
 
     private val imageProcessorDelegate = lazy { PolaroidImageProcessor(appContext) }
     val imageProcessor: PolaroidImageProcessor by imageProcessorDelegate
+
+    private val presetThumbnailCacheDelegate = lazy { PresetThumbnailCache(appContext) }
+    val presetThumbnailCache: PresetThumbnailCache by presetThumbnailCacheDelegate
 
     private val databaseDelegate = lazy { SnaporaDatabase.getInstance(appContext) }
     val database: SnaporaDatabase by databaseDelegate
@@ -41,6 +47,9 @@ class AppContainer(context: Context) {
     fun trimCaches(aggressive: Boolean) {
         if (imageProcessorDelegate.isInitialized()) {
             imageProcessor.trimCaches()
+        }
+        if (presetThumbnailCacheDelegate.isInitialized()) {
+            presetThumbnailCache.trimCaches()
         }
         if (aggressive && soundAndHapticsDelegate.isInitialized()) {
             soundAndHaptics.trimCaches()

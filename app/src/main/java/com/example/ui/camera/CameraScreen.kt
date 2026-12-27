@@ -21,15 +21,24 @@ import androidx.camera.core.FocusMeteringAction
 import androidx.camera.core.ImageCapture
 import androidx.camera.core.ImageCaptureException
 import androidx.camera.core.Preview
-import androidx.camera.core.resolutionselector.AspectRatioStrategy
-import androidx.camera.core.resolutionselector.ResolutionSelector
-import androidx.camera.core.resolutionselector.ResolutionStrategy
 import androidx.camera.lifecycle.ProcessCameraProvider
 import androidx.camera.view.PreviewView
 import coil.request.ImageRequest
 import com.example.BuildConfig
 import com.example.camera.CameraHardwareInspector
+import com.example.camera.LensVerificationState
+import com.example.camera.LiveFilterCameraView
+import com.example.camera.NativeCamera2Callbacks
+import com.example.camera.NativeCamera2Engine
+import com.example.camera.PhysicalCameraLens
+import com.example.camera.UniversalCameraDiscoveryEngine
+import com.example.imaging.PresetThumbnailCache
 import com.example.performance.EffectivePerformanceProfile
+import com.example.preset.PresetRegistry
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.Spring
@@ -40,8 +49,10 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectTransformGestures
+import androidx.compose.foundation.indication
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
@@ -56,20 +67,18 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
-import androidx.compose.foundation.lazy.LazyRow
-import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AddPhotoAlternate
 import androidx.compose.material.icons.filled.CameraAlt
 import androidx.compose.material.icons.filled.Cameraswitch
-import androidx.compose.material.icons.filled.Exposure
 import androidx.compose.material.icons.filled.FlashOff
 import androidx.compose.material.icons.filled.FlashOn
 import androidx.compose.material.icons.filled.Flip
@@ -95,6 +104,7 @@ import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.minimumInteractiveComponentSize
+import androidx.compose.material3.ripple
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -124,6 +134,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -135,9 +146,12 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil.compose.AsyncImage
 import com.example.R
-import com.example.data.model.FilmFilter
 import com.example.data.model.PhotoFormat
 import com.example.sensors.ShakeDetector
+import com.example.ui.components.OpticalLensSelectorBar
+import com.example.ui.components.PresetBrowserBottomSheet
+import com.example.ui.components.PresetThumbnailCarousel
+import com.example.ui.components.ProManualControlsBar
 import com.example.ui.components.SnaporaWordmark
 import com.example.ui.components.VintageLedIndicator
 import com.example.ui.theme.CameraChassisDark
@@ -158,6 +172,7 @@ import java.util.concurrent.TimeUnit
 @Composable
 fun CameraScreen(
     viewModel: CameraViewModel,
+    presetThumbnailCache: PresetThumbnailCache,
     onOpenGallery: () -> Unit,
     onOpenSettings: () -> Unit,
     onOpenEditor: (photoId: Long) -> Unit
@@ -186,12 +201,66 @@ fun CameraScreen(
     }
     var permissionRequestedOnce by remember { mutableStateOf(false) }
 
-    // CameraX handles
+    // Native Hardware Camera2 Engine + GPU live-shader handles (CameraX kept strictly as GL fallback)
+    val nativeCameraEngine = remember(context) { NativeCamera2Engine(context) }
     var boundCamera by remember { mutableStateOf<Camera?>(null) }
     var imageCapture by remember { mutableStateOf<ImageCapture?>(null) }
+    var liveFilterViewRef by remember { mutableStateOf<LiveFilterCameraView?>(null) }
     var previewViewRef by remember { mutableStateOf<PreviewView?>(null) }
+    var fallbackToPreviewView by remember { mutableStateOf(false) }
     var bindRetryTrigger by remember { mutableIntStateOf(0) }
     var screenFlashActive by remember { mutableStateOf(false) }
+    var showPresetBrowser by remember { mutableStateOf(false) }
+    var showPresetBadgeOverlay by remember { mutableStateOf(false) }
+    var presetBadgeInitialized by remember { mutableStateOf(false) }
+    var viewfinderSizePx by remember { mutableStateOf(IntSize.Zero) }
+    var displayRotation by remember {
+        mutableIntStateOf(
+            context.getSystemService(DisplayManager::class.java)
+                ?.getDisplay(Display.DEFAULT_DISPLAY)?.rotation
+                ?: Surface.ROTATION_0
+        )
+    }
+
+    DisposableEffect(nativeCameraEngine) {
+        onDispose {
+            nativeCameraEngine.release()
+        }
+    }
+
+    // Foldable & orientation-safe live display rotation tracking via DisplayManager
+    DisposableEffect(context) {
+        val displayManager = context.getSystemService(DisplayManager::class.java)
+        if (displayManager == null) return@DisposableEffect onDispose { }
+        val listener = object : DisplayManager.DisplayListener {
+            override fun onDisplayAdded(displayId: Int) = Unit
+            override fun onDisplayRemoved(displayId: Int) = Unit
+            override fun onDisplayChanged(displayId: Int) {
+                if (displayId == Display.DEFAULT_DISPLAY) {
+                    val rot = displayManager.getDisplay(Display.DEFAULT_DISPLAY)?.rotation ?: Surface.ROTATION_0
+                    if (rot != displayRotation) {
+                        displayRotation = rot
+                    }
+                }
+            }
+        }
+        displayManager.registerDisplayListener(listener, Handler(Looper.getMainLooper()))
+        onDispose {
+            displayManager.unregisterDisplayListener(listener)
+        }
+    }
+
+    // Push live preset grading directly to the OpenGL ES shader with zero CameraX rebinding
+    LaunchedEffect(uiState.selectedPresetId, liveFilterViewRef) {
+        liveFilterViewRef?.updateGrading(uiState.selectedPreset.grading)
+        if (presetBadgeInitialized) {
+            showPresetBadgeOverlay = true
+            delay(1150)
+            showPresetBadgeOverlay = false
+        } else {
+            presetBadgeInitialized = true
+        }
+    }
 
     // Intercept system back button to cancel timer countdown or dismiss ejected Polaroid
     BackHandler(enabled = islandSession.isPrintOverlayActive || uiState.isTimerCountingDown) {
@@ -204,12 +273,13 @@ fun CameraScreen(
         }
     }
 
-    // Lifecycle-aware Dynamic Island activation, permission revocation check, and safe teardown on pause
+    // Lifecycle-aware Dynamic Island activation, GLSurfaceView pause/resume, and permission checks
     DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
             when (event) {
                 Lifecycle.Event.ON_RESUME -> {
                     isLifecyclePaused = false
+                    liveFilterViewRef?.onResume()
                     val grantedNow = ContextCompat.checkSelfPermission(
                         context,
                         Manifest.permission.CAMERA
@@ -219,6 +289,7 @@ fun CameraScreen(
                         if (!grantedNow) {
                             countdownJob?.cancel()
                             countdownJob = null
+                            nativeCameraEngine.closeCamera()
                             boundCamera = null
                             imageCapture = null
                             viewModel.clearActiveCameraState()
@@ -228,6 +299,8 @@ fun CameraScreen(
                 }
                 Lifecycle.Event.ON_PAUSE -> {
                     isLifecyclePaused = true
+                    nativeCameraEngine.closeCamera()
+                    liveFilterViewRef?.onPause()
                     screenFlashActive = false
                     countdownJob?.cancel()
                     countdownJob = null
@@ -243,6 +316,13 @@ fun CameraScreen(
             countdownJob = null
             lifecycleOwner.lifecycle.removeObserver(observer)
             viewModel.onCameraScreenDisposed()
+        }
+    }
+
+    DisposableEffect(liveFilterViewRef) {
+        val view = liveFilterViewRef
+        onDispose {
+            view?.releaseResources()
         }
     }
 
@@ -283,7 +363,8 @@ fun CameraScreen(
         val callback = object : CameraManager.AvailabilityCallback() {
             override fun onCameraAvailable(cameraId: String) {
                 val state = viewModel.uiState.value
-                val knownIds = state.availableCameras.map { it.cameraId }
+                val knownIds = state.hardwareProfile?.accessibleCameraIds
+                    ?: state.availableCameras.map { it.cameraId }
                 // Only rebind when recovering from an unavailable-camera error or when a brand-new
                 // external/USB camera is hotplugged after initial camera discovery has completed.
                 val recoveringFromError = state.cameraUnavailableError != null
@@ -348,28 +429,151 @@ fun CameraScreen(
         uiState.preferredCameraId
     }
 
-    LaunchedEffect(hasCameraPermission, uiState.lensFacing, effectivePreferredCameraId, bindRetryTrigger) {
-        if (hasCameraPermission) {
-            shutterCurtainProgress.snapTo(1f)
-            delay(160)
-            shutterCurtainProgress.animateTo(
-                targetValue = 0f,
-                animationSpec = tween(durationMillis = 340, easing = FastOutSlowInEasing)
+    // Dynamic Runtime Hardware Discovery (zero hardcoded models, IDs, or zoom levels; re-enumerates on facing changes)
+    LaunchedEffect(
+        hasCameraPermission,
+        bindRetryTrigger,
+        uiState.lensFacing,
+        effectiveTestingMode,
+        userSettings.selectedTestCameraId
+    ) {
+        if (!hasCameraPermission) return@LaunchedEffect
+        val profile = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
+            UniversalCameraDiscoveryEngine.discoverHardwareProfile(
+                context = context,
+                isEmulator = isEmulatorEnv
+            )
+        }
+        if (profile != null) {
+            viewModel.onHardwareProfileDiscovered(profile)
+            if (profile.allLenses.none { it.isVerifiedForSelector }) {
+                viewModel.setCameraError(
+                    CameraHardwareInspector.buildNoCameraErrorMessage(
+                        isEmulator = isEmulatorEnv,
+                        isDebug = BuildConfig.DEBUG
+                    )
+                )
+            }
+        } else {
+            viewModel.setCameraError(
+                CameraHardwareInspector.buildNoCameraErrorMessage(
+                    isEmulator = isEmulatorEnv,
+                    isDebug = BuildConfig.DEBUG
+                )
             )
         }
     }
 
-    // Lifecycle-aware dynamic CameraX binding supporting physical phones, external webcams, and emulator laptop webcams
+    LaunchedEffect(hasCameraPermission, uiState.lensFacing, bindRetryTrigger) {
+        if (hasCameraPermission) {
+            shutterCurtainProgress.snapTo(1f)
+            delay(140)
+            shutterCurtainProgress.animateTo(
+                targetValue = 0f,
+                animationSpec = tween(durationMillis = 300, easing = FastOutSlowInEasing)
+            )
+        }
+    }
+
+    // PRIMARY ENGINE: Native Camera2 Multi-Camera & Physical Lens Switching bound directly to OpenGL ES viewfinder.
+    // Intentionally NOT keyed on selectedPresetId so film presets stay active seamlessly across lens switches.
+    val activeLens = uiState.activePhysicalLens
+    DisposableEffect(
+        hasCameraPermission,
+        activeLens?.id,
+        uiState.manualControls.captureRawDng,
+        uiState.manualControls.preferHeif,
+        liveFilterViewRef,
+        fallbackToPreviewView,
+        isLifecyclePaused,
+        displayRotation,
+        bindRetryTrigger,
+        performanceConfig.effectiveProfile
+    ) {
+        val glView = liveFilterViewRef
+        if (!hasCameraPermission || fallbackToPreviewView || isLifecyclePaused || glView == null || activeLens == null) {
+            if (isLifecyclePaused || !hasCameraPermission) {
+                nativeCameraEngine.closeCamera()
+            }
+            return@DisposableEffect onDispose { }
+        }
+
+        nativeCameraEngine.openLens(
+            lens = activeLens,
+            liveView = glView,
+            displayRotation = displayRotation,
+            performanceProfile = performanceConfig.effectiveProfile,
+            manualControls = uiState.manualControls,
+            flashEnabled = uiState.flashEnabled,
+            callbacks = object : NativeCamera2Callbacks {
+                override fun onLensOpening(lens: PhysicalCameraLens) {
+                    viewModel.onLensOpening(lens)
+                }
+
+                override fun onLensReady(lens: PhysicalCameraLens, previewSize: Size, stillSize: Size) {
+                    viewModel.onLensStreamReady(lens)
+                }
+
+                override fun onVerificationUpdated(state: LensVerificationState) {
+                    viewModel.onLensVerificationUpdated(state)
+                }
+
+                override fun onLensFallbackRestricted(lens: PhysicalCameraLens, reason: String) {
+                    viewModel.onLensFallbackRestricted(lens, reason)
+                }
+
+                override fun onSessionConfigurationError(lens: PhysicalCameraLens, error: String) {
+                    viewModel.onSessionConfigurationError(lens, error)
+                }
+
+                override fun onCameraError(message: String) {
+                    viewModel.setCameraError(message)
+                }
+            }
+        )
+
+        onDispose {
+            // Note: do not destroy EGL SurfaceTexture between lens switches — openLens() cleanly closes the old session first
+        }
+    }
+
+    // Live-apply Pro hardware controls (EV, ISO, Shutter, MF, WB, OIS, variable optical focal length) without reopening camera
+    LaunchedEffect(
+        uiState.manualControls.exposureIndex,
+        uiState.manualControls.manualFocusNormalized,
+        uiState.manualControls.manualIso,
+        uiState.manualControls.manualExposureTimeNs,
+        uiState.manualControls.awbMode,
+        uiState.manualControls.oisEnabled,
+        uiState.manualControls.useMaxResolutionMode,
+        uiState.manualControls.selectedOpticalFocalLengthMm,
+        uiState.flashEnabled,
+        fallbackToPreviewView
+    ) {
+        if (!fallbackToPreviewView && hasCameraPermission && activeLens != null) {
+            nativeCameraEngine.updateControls(
+                controls = uiState.manualControls,
+                flashEnabled = uiState.flashEnabled
+            )
+        }
+    }
+
+    // FALLBACK ONLY: CameraX PreviewView binding used ONLY if OpenGL ES initialization fails on an exotic GPU/emulator.
     DisposableEffect(
         hasCameraPermission,
         uiState.lensFacing,
         effectivePreferredCameraId,
         effectiveTestingMode,
         previewViewRef,
+        fallbackToPreviewView,
         bindRetryTrigger
     ) {
-        val previewView = previewViewRef
-        if (!hasCameraPermission || previewView == null) {
+        val activeSurfaceProvider = if (fallbackToPreviewView) {
+            previewViewRef?.surfaceProvider
+        } else {
+            null
+        }
+        if (!hasCameraPermission || !fallbackToPreviewView || activeSurfaceProvider == null) {
             boundCamera = null
             imageCapture = null
             return@DisposableEffect onDispose { }
@@ -412,10 +616,6 @@ fun CameraScreen(
                     return@Runnable
                 }
 
-                val displayManager = context.getSystemService(DisplayManager::class.java)
-                val rotation = displayManager?.getDisplay(Display.DEFAULT_DISPLAY)?.rotation
-                    ?: Surface.ROTATION_0
-
                 val finalSelector = CameraHardwareInspector.buildCameraSelectorForId(targetCamera.cameraId)
                 val initialFlashMode = if (uiState.flashEnabled && targetCamera.hasFlashUnit) {
                     ImageCapture.FLASH_MODE_ON
@@ -423,95 +623,29 @@ fun CameraScreen(
                     ImageCapture.FLASH_MODE_OFF
                 }
 
-                // Attempt full-quality binding first; gracefully fall back to flexible emulator-safe use cases if the virtual/USB webcam rejects strict resolutions
-                val (camera, capture) = try {
-                    val previewResolutionSelector = ResolutionSelector.Builder()
-                        .setAspectRatioStrategy(AspectRatioStrategy.RATIO_4_3_FALLBACK_AUTO_STRATEGY)
-                        .setResolutionStrategy(
-                            ResolutionStrategy(
-                                Size(1280, 960),
-                                ResolutionStrategy.FALLBACK_RULE_CLOSEST_HIGHER_THEN_LOWER
-                            )
-                        )
-                        .build()
+                val compatPreview = Preview.Builder()
+                    .setTargetRotation(displayRotation)
+                    .build()
+                    .also { it.surfaceProvider = activeSurfaceProvider }
 
-                    val preview = Preview.Builder()
-                        .setResolutionSelector(previewResolutionSelector)
-                        .setTargetRotation(rotation)
-                        .build()
-                        .also { it.surfaceProvider = previewView.surfaceProvider }
+                val compatCapture = ImageCapture.Builder()
+                    .setCaptureMode(ImageCapture.CAPTURE_MODE_MAXIMIZE_QUALITY)
+                    .setTargetRotation(displayRotation)
+                    .setFlashMode(initialFlashMode)
+                    .build()
 
-                    val captureResolutionSelector = ResolutionSelector.Builder()
-                        .setAspectRatioStrategy(AspectRatioStrategy.RATIO_4_3_FALLBACK_AUTO_STRATEGY)
-                        .setResolutionStrategy(ResolutionStrategy.HIGHEST_AVAILABLE_STRATEGY)
-                        .build()
-
-                    val highQualityCapture = ImageCapture.Builder()
-                        .setResolutionSelector(captureResolutionSelector)
-                        .setCaptureMode(ImageCapture.CAPTURE_MODE_MAXIMIZE_QUALITY)
-                        .setTargetRotation(rotation)
-                        .setFlashMode(initialFlashMode)
-                        .build()
-
-                    cameraProvider.unbindAll()
-                    val bound = cameraProvider.bindToLifecycle(
-                        lifecycleOwner,
-                        finalSelector,
-                        preview,
-                        highQualityCapture
-                    )
-                    bound to highQualityCapture
-                } catch (_: IllegalArgumentException) {
-                    val compatPreview = Preview.Builder()
-                        .setTargetRotation(rotation)
-                        .build()
-                        .also { it.surfaceProvider = previewView.surfaceProvider }
-
-                    val compatCapture = ImageCapture.Builder()
-                        .setCaptureMode(ImageCapture.CAPTURE_MODE_MINIMIZE_LATENCY)
-                        .setTargetRotation(rotation)
-                        .setFlashMode(initialFlashMode)
-                        .build()
-
-                    cameraProvider.unbindAll()
-                    val bound = cameraProvider.bindToLifecycle(
-                        lifecycleOwner,
-                        finalSelector,
-                        compatPreview,
-                        compatCapture
-                    )
-                    bound to compatCapture
-                }
-
-                boundCamera = camera
-                imageCapture = capture
-
-                val zoomState = camera.cameraInfo.zoomState.value
-                val minZ = (zoomState?.minZoomRatio ?: targetCamera.minZoomRatio).coerceAtLeast(0.5f)
-                val maxZ = (zoomState?.maxZoomRatio ?: targetCamera.maxZoomRatio).coerceAtLeast(minZ).coerceAtMost(8f)
-                val curZ = (zoomState?.zoomRatio ?: 1f).coerceIn(minZ, maxZ)
-
-                val exposureState = camera.cameraInfo.exposureState
-                val supportsEv = exposureState.isExposureCompensationSupported
-                val boundDescriptor = targetCamera.copy(
-                    hasFlashUnit = camera.cameraInfo.hasFlashUnit(),
-                    supportsZoom = (maxZ - minZ) > 0.05f,
-                    minZoomRatio = minZ,
-                    maxZoomRatio = maxZ,
-                    supportsExposure = supportsEv
+                cameraProvider.unbindAll()
+                val bound = cameraProvider.bindToLifecycle(
+                    lifecycleOwner,
+                    finalSelector,
+                    compatPreview,
+                    compatCapture
                 )
 
-                viewModel.updateDiscoveredCameras(discoveredCameras, boundDescriptor)
+                boundCamera = bound
+                imageCapture = compatCapture
+                viewModel.updateDiscoveredCameras(discoveredCameras, targetCamera)
                 viewModel.setCameraError(null)
-                viewModel.updateZoomBounds(minZoom = minZ, maxZoom = maxZ, currentZoom = curZ)
-
-                if (supportsEv) {
-                    val range = exposureState.exposureCompensationRange
-                    val step = exposureState.exposureCompensationStep.toFloat()
-                    viewModel.updateExposureBounds(range.lower, range.upper, step)
-                } else {
-                    viewModel.updateExposureBounds(0, 0, 0.5f)
-                }
             } catch (e: Exception) {
                 if (!disposed) {
                     boundCamera = null
@@ -532,11 +666,7 @@ fun CameraScreen(
             disposed = true
             boundCamera = null
             imageCapture = null
-            try {
-                providerRef?.unbindAll()
-            } catch (_: Exception) {
-                // Safe teardown on backgrounding or camera switch
-            }
+            runCatching { providerRef?.unbindAll() }
         }
     }
 
@@ -548,23 +678,19 @@ fun CameraScreen(
         }
     }
 
-    LaunchedEffect(uiState.zoomRatio, uiState.supportsZoom, boundCamera) {
-        if (uiState.supportsZoom) {
-            runCatching { boundCamera?.cameraControl?.setZoomRatio(uiState.zoomRatio) }
-        }
-    }
-
     LaunchedEffect(uiState.exposureIndex, uiState.supportsExposureCompensation, boundCamera) {
-        if (uiState.supportsExposureCompensation) {
+        if (fallbackToPreviewView && uiState.supportsExposureCompensation) {
             runCatching { boundCamera?.cameraControl?.setExposureCompensationIndex(uiState.exposureIndex) }
         }
     }
 
     fun executeCaptureNow() {
-        val capture = imageCapture ?: return
+        val usingNativeEngine = !fallbackToPreviewView
+        if (usingNativeEngine && uiState.activePhysicalLens == null) return
+        if (!usingNativeEngine && imageCapture == null) return
         if (!viewModel.tryStartShutterCapture()) return
 
-        // Use screen-flash simulation whenever flash is ON and the active camera has no LED flash unit (front camera or laptop webcam)
+        // Use screen-flash simulation whenever flash is ON and the active sensor has no LED flash unit
         val useScreenFlashSimulation = uiState.flashEnabled && !uiState.hasHardwareFlash
         val mirrorSelfie = uiState.supportsSelfieMirror && userSettings.mirrorFrontCamera
 
@@ -573,6 +699,15 @@ fun CameraScreen(
         } catch (e: Exception) {
             viewModel.onCaptureFailed("Storage error: ${e.localizedMessage ?: "cannot save photo"}")
             return
+        }
+        val rawFile: File? = if (
+            usingNativeEngine &&
+            uiState.manualControls.captureRawDng &&
+            uiState.activePhysicalLens?.capabilities?.supportsRawDng == true
+        ) {
+            runCatching { viewModel.createRawDngOutputFile(outFile) }.getOrNull()
+        } else {
+            null
         }
 
         scope.launch {
@@ -593,42 +728,71 @@ fun CameraScreen(
                     shutterCurtainProgress.animateTo(0f, animationSpec = tween(200))
                 }
 
-                val displayManager = context.getSystemService(DisplayManager::class.java)
-                capture.targetRotation = displayManager?.getDisplay(Display.DEFAULT_DISPLAY)?.rotation
-                    ?: Surface.ROTATION_0
+                val currentRot = context.getSystemService(DisplayManager::class.java)
+                    ?.getDisplay(Display.DEFAULT_DISPLAY)?.rotation ?: Surface.ROTATION_0
 
-                val metadata = ImageCapture.Metadata().apply {
-                    isReversedHorizontal = mirrorSelfie
-                }
-                val outputOptions = ImageCapture.OutputFileOptions.Builder(outFile)
-                    .setMetadata(metadata)
-                    .build()
-
-                capture.takePicture(
-                    outputOptions,
-                    ContextCompat.getMainExecutor(context),
-                    object : ImageCapture.OnImageSavedCallback {
-                        override fun onImageSaved(outputFileResults: ImageCapture.OutputFileResults) {
+                if (usingNativeEngine) {
+                    nativeCameraEngine.captureStillPhoto(
+                        outputFile = outFile,
+                        rawDngFile = rawFile,
+                        flashEnabled = uiState.flashEnabled,
+                        mirrorHorizontal = mirrorSelfie,
+                        displayRotation = currentRot,
+                        onSuccess = { outcome ->
                             screenFlashActive = false
-                            viewModel.onRealCaptureSaved(outFile)
-                        }
-
-                        override fun onError(exception: ImageCaptureException) {
+                            viewModel.onRealCaptureSaved(outcome.jpegFile)
+                        },
+                        onError = { errMsg ->
                             screenFlashActive = false
                             outFile.delete()
-                            viewModel.onCaptureFailed(
-                                "Capture failed: ${exception.localizedMessage ?: "please try again"}"
-                            )
+                            rawFile?.delete()
+                            viewModel.onCaptureFailed(errMsg)
                         }
+                    )
+                } else {
+                    val capture = imageCapture ?: run {
+                        screenFlashActive = false
+                        outFile.delete()
+                        viewModel.onCaptureFailed("Camera not ready.")
+                        return@launch
                     }
-                )
+                    capture.targetRotation = currentRot
+                    val metadata = ImageCapture.Metadata().apply {
+                        isReversedHorizontal = mirrorSelfie
+                    }
+                    val outputOptions = ImageCapture.OutputFileOptions.Builder(outFile)
+                        .setMetadata(metadata)
+                        .build()
+
+                    capture.takePicture(
+                        outputOptions,
+                        ContextCompat.getMainExecutor(context),
+                        object : ImageCapture.OnImageSavedCallback {
+                            override fun onImageSaved(outputFileResults: ImageCapture.OutputFileResults) {
+                                screenFlashActive = false
+                                viewModel.onRealCaptureSaved(outFile)
+                            }
+
+                            override fun onError(exception: ImageCaptureException) {
+                                screenFlashActive = false
+                                outFile.delete()
+                                viewModel.onCaptureFailed(
+                                    "Capture failed: ${exception.localizedMessage ?: "please try again"}"
+                                )
+                            }
+                        }
+                    )
+                }
             } catch (ce: CancellationException) {
                 screenFlashActive = false
                 outFile.delete()
+                rawFile?.delete()
+                viewModel.onCaptureFailed("Capture cancelled.")
                 throw ce
             } catch (e: Exception) {
                 screenFlashActive = false
                 outFile.delete()
+                rawFile?.delete()
                 viewModel.onCaptureFailed(
                     "Capture failed: ${e.localizedMessage ?: "please try again"}"
                 )
@@ -637,7 +801,12 @@ fun CameraScreen(
     }
 
     fun triggerCapture() {
-        if (imageCapture == null) return
+        val ready = if (!fallbackToPreviewView) {
+            uiState.activePhysicalLens != null && !uiState.isSwitchingLens
+        } else {
+            imageCapture != null
+        }
+        if (!ready) return
         if (uiState.isTimerCountingDown) {
             countdownJob?.cancel()
             countdownJob = null
@@ -681,7 +850,7 @@ fun CameraScreen(
                 )
             )
     ) {
-        // Main Camera Chrome positioned cleanly below the Dynamic Island cutout bar
+        // Main Camera Chrome positioned cleanly below the compact Dynamic Island cutout bar
         Column(
             modifier = Modifier
                 .fillMaxSize()
@@ -689,14 +858,14 @@ fun CameraScreen(
                 .align(Alignment.Center)
                 .padding(top = topClearanceDp)
                 .navigationBarsPadding()
-                .padding(horizontal = 16.dp, vertical = 4.dp),
+                .padding(horizontal = 16.dp, vertical = 2.dp),
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
             // Top vintage instant camera control bar
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(bottom = 6.dp),
+                    .padding(bottom = 3.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween
             ) {
@@ -775,29 +944,36 @@ fun CameraScreen(
                 Column(
                     modifier = Modifier
                         .fillMaxSize()
-                        .padding(12.dp),
+                        .padding(horizontal = 10.dp, vertical = 9.dp),
                     horizontalAlignment = Alignment.CenterHorizontally
                 ) {
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(horizontal = 6.dp, vertical = 4.dp),
+                            .padding(horizontal = 4.dp, vertical = 2.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.SpaceBetween
                     ) {
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            modifier = Modifier
+                                .weight(1f, fill = false)
+                                .clip(RoundedCornerShape(8.dp))
+                                .clickable { showPresetBrowser = true }
+                                .padding(horizontal = 4.dp, vertical = 2.dp)
+                                .testTag("camera_active_preset_readout")
                         ) {
                             VintageLedIndicator(
                                 active = hasCameraPermission && uiState.cameraUnavailableError == null,
                                 activeColor = if (uiState.isCapturing) MustardGold else TerracottaCoral
                             )
                             Text(
-                                text = "${uiState.selectedFormat.shortLabel.uppercase(Locale.US)} • ${uiState.selectedFilter.shortName.uppercase(Locale.US)}",
+                                text = "${uiState.selectedFormat.shortLabel.uppercase(Locale.US)} • ${uiState.selectedPreset.name.uppercase(Locale.US)}",
                                 fontFamily = JetBrainsMonoFamily,
                                 fontSize = 11.sp,
-                                color = Color(0xFFE7DDD1)
+                                color = Color(0xFFE7DDD1),
+                                maxLines = 1
                             )
                         }
                         Row(
@@ -837,54 +1013,53 @@ fun CameraScreen(
                                     }
                                 }
                             }
-                            if (uiState.supportsExposureCompensation) {
-                                val evValue = uiState.exposureIndex * uiState.exposureStepEv
+                            if (uiState.hasProCapabilities && !fallbackToPreviewView) {
                                 Box(
                                     modifier = Modifier
                                         .minimumInteractiveComponentSize()
                                         .clip(RoundedCornerShape(8.dp))
-                                        .background(Color.White.copy(alpha = 0.10f))
-                                        .clickable {
-                                            val step = if (uiState.exposureIndex >= uiState.maxExposureIndex) {
-                                                uiState.minExposureIndex - uiState.exposureIndex
-                                            } else 2
-                                            viewModel.adjustExposureStep(step)
-                                        }
-                                        .padding(horizontal = 6.dp, vertical = 2.dp)
-                                        .testTag("camera_ev_button"),
+                                        .background(
+                                            if (uiState.showProControls || uiState.manualControls.hasCustomProSettings) {
+                                                TerracottaCoral.copy(alpha = 0.34f)
+                                            } else {
+                                                Color.White.copy(alpha = 0.10f)
+                                            }
+                                        )
+                                        .clickable { viewModel.toggleProControls() }
+                                        .padding(horizontal = 7.dp, vertical = 3.dp)
+                                        .testTag("camera_pro_toggle"),
                                     contentAlignment = Alignment.Center
                                 ) {
-                                    Row(
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(2.dp)
-                                    ) {
-                                        Icon(
-                                            imageVector = Icons.Default.Exposure,
-                                            contentDescription = "Adjust camera exposure",
-                                            tint = MustardGold,
-                                            modifier = Modifier.size(12.dp)
-                                        )
-                                        Text(
-                                            text = String.format(Locale.US, "%+.1f", evValue),
-                                            fontFamily = JetBrainsMonoFamily,
-                                            fontSize = 9.sp,
-                                            color = MustardGold
-                                        )
-                                    }
+                                    Text(
+                                        text = if (uiState.manualControls.captureRawDng) "PRO•RAW" else "PRO",
+                                        fontFamily = JetBrainsMonoFamily,
+                                        fontSize = 9.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        color = if (uiState.showProControls || uiState.manualControls.hasCustomProSettings) {
+                                            MustardGold
+                                        } else {
+                                            Color(0xFFE7DDD1)
+                                        }
+                                    )
                                 }
                             }
-                            if (uiState.supportsZoom) {
+                            uiState.activePhysicalLens?.let { lens ->
                                 Text(
-                                    text = String.format(Locale.US, "%.1fx", uiState.zoomRatio),
+                                    text = lens.selectorLabel(uiState.lensDisplayMode),
                                     fontFamily = JetBrainsMonoFamily,
                                     fontSize = 11.sp,
-                                    color = MustardGold
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = MustardGold,
+                                    modifier = Modifier
+                                        .clickable { viewModel.toggleLensDisplayMode() }
+                                        .padding(horizontal = 2.dp)
+                                        .testTag("camera_active_lens_readout")
                                 )
                             }
                         }
                     }
 
-                    Spacer(modifier = Modifier.height(6.dp))
+                    Spacer(modifier = Modifier.height(4.dp))
 
                     BoxWithConstraints(
                         modifier = Modifier
@@ -933,7 +1108,6 @@ fun CameraScreen(
 
                             else -> {
                                 val previewAspect = when (uiState.selectedFormat) {
-                                    PhotoFormat.CLASSIC_POLAROID,
                                     PhotoFormat.SQUARE_INSTANT -> 1f
                                     PhotoFormat.MINI_POLAROID,
                                     PhotoFormat.STANDARD_PHOTO -> 0.75f
@@ -951,70 +1125,168 @@ fun CameraScreen(
                                         .aspectRatio(previewAspect)
                                 }
 
+                                val swipeThresholdPx = with(density) { 64.dp.toPx() }
+                                val allowOpticalPinch = uiState.activePhysicalLens?.isVariableOpticalZoom == true
                                 Box(
                                     modifier = frameModifier
+                                        .onSizeChanged { viewfinderSizePx = it }
                                         .clip(RoundedCornerShape(14.dp))
-                                        .pointerInput(boundCamera, uiState.supportsZoom) {
-                                            if (!uiState.supportsZoom) return@pointerInput
+                                        .pointerInput(allowOpticalPinch, uiState.activePhysicalLens?.id) {
+                                            // STRICT HARDWARE-ONLY OPTICAL ZOOM:
+                                            // Disable continuous digital pinch-to-zoom; allow optical pinch ONLY on real variable-optical lenses
+                                            if (!allowOpticalPinch) return@pointerInput
                                             detectTransformGestures { _, _, zoomChange, _ ->
                                                 if (zoomChange != 1f) {
                                                     viewModel.scaleZoomBy(zoomChange)
                                                 }
                                             }
                                         }
-                                        .pointerInput(boundCamera, previewViewRef, uiState.supportsTapToFocus) {
+                                        .pointerInput(swipeThresholdPx) {
+                                            var dragTotal = 0f
+                                            detectHorizontalDragGestures(
+                                                onDragStart = { dragTotal = 0f },
+                                                onDragCancel = { dragTotal = 0f },
+                                                onDragEnd = {
+                                                    if (dragTotal <= -swipeThresholdPx) {
+                                                        viewModel.stepPreset(1)
+                                                    } else if (dragTotal >= swipeThresholdPx) {
+                                                        viewModel.stepPreset(-1)
+                                                    }
+                                                    dragTotal = 0f
+                                                },
+                                                onHorizontalDrag = { _, dragAmount ->
+                                                    dragTotal += dragAmount
+                                                }
+                                            )
+                                        }
+                                        .pointerInput(
+                                            boundCamera,
+                                            liveFilterViewRef,
+                                            previewViewRef,
+                                            fallbackToPreviewView,
+                                            uiState.supportsTapToFocus,
+                                            viewfinderSizePx
+                                        ) {
                                             detectTapGestures { tapOffset ->
                                                 if (!uiState.supportsTapToFocus) return@detectTapGestures
-                                                val pv = previewViewRef ?: return@detectTapGestures
-                                                val cam = boundCamera ?: return@detectTapGestures
-                                                val point = pv.meteringPointFactory.createPoint(
-                                                    tapOffset.x,
-                                                    tapOffset.y
-                                                )
-                                                val action = FocusMeteringAction.Builder(point)
-                                                    .setAutoCancelDuration(3, TimeUnit.SECONDS)
-                                                    .build()
-                                                if (!cam.cameraInfo.isFocusMeteringSupported(action)) {
-                                                    return@detectTapGestures
-                                                }
-                                                focusIndicatorOffset = tapOffset
-                                                runCatching { cam.cameraControl.startFocusAndMetering(action) }
-                                                scope.launch {
-                                                    delay(900)
-                                                    focusIndicatorOffset = null
+                                                if (!fallbackToPreviewView) {
+                                                    val w = viewfinderSizePx.width.coerceAtLeast(1)
+                                                    val h = viewfinderSizePx.height.coerceAtLeast(1)
+                                                    focusIndicatorOffset = tapOffset
+                                                    nativeCameraEngine.triggerTapToFocus(
+                                                        normalizedX = tapOffset.x / w.toFloat(),
+                                                        normalizedY = tapOffset.y / h.toFloat()
+                                                    )
+                                                    scope.launch {
+                                                        delay(900)
+                                                        focusIndicatorOffset = null
+                                                    }
+                                                } else {
+                                                    val factory = previewViewRef?.meteringPointFactory ?: return@detectTapGestures
+                                                    val cam = boundCamera ?: return@detectTapGestures
+                                                    val point = factory.createPoint(tapOffset.x, tapOffset.y)
+                                                    val action = FocusMeteringAction.Builder(point)
+                                                        .setAutoCancelDuration(3, TimeUnit.SECONDS)
+                                                        .build()
+                                                    if (!cam.cameraInfo.isFocusMeteringSupported(action)) {
+                                                        return@detectTapGestures
+                                                    }
+                                                    focusIndicatorOffset = tapOffset
+                                                    runCatching { cam.cameraControl.startFocusAndMetering(action) }
+                                                    scope.launch {
+                                                        delay(900)
+                                                        focusIndicatorOffset = null
+                                                    }
                                                 }
                                             }
                                         }
                                 ) {
-                                    // Unmirrored ("TRUE") front-camera preview uses TextureView (COMPATIBLE) so horizontal flip transforms cleanly on all GPUs;
-                                    // default mirrored selfies and rear camera use zero-copy SurfaceView (PERFORMANCE) on physical devices.
+                                    // GPU-accelerated real-time film shader preview via OpenGL ES 2.0
+                                    // (with automatic PreviewView fallback if GL initialization fails on exotic devices).
                                     val unmirrorFrontPreview = uiState.isFrontCamera && !userSettings.mirrorFrontCamera
-                                    val useCompatibleMode = isEmulatorEnv || unmirrorFrontPreview
-                                    key(useCompatibleMode) {
+                                    if (!fallbackToPreviewView) {
                                         AndroidView(
                                             factory = { ctx ->
-                                                PreviewView(ctx).apply {
-                                                    scaleType = PreviewView.ScaleType.FILL_CENTER
-                                                    implementationMode = if (useCompatibleMode) {
-                                                        PreviewView.ImplementationMode.COMPATIBLE
-                                                    } else {
-                                                        PreviewView.ImplementationMode.PERFORMANCE
+                                                LiveFilterCameraView(ctx).apply {
+                                                    onGlInitializationFailed = {
+                                                        fallbackToPreviewView = true
                                                     }
-                                                    scaleX = if (unmirrorFrontPreview) -1f else 1f
-                                                    previewViewRef = this
+                                                    setHorizontalFlip(unmirrorFrontPreview)
+                                                    updateGrading(uiState.selectedPreset.grading, immediate = true)
+                                                    liveFilterViewRef = this
                                                 }
                                             },
-                                            update = { pv ->
-                                                pv.scaleX = if (unmirrorFrontPreview) -1f else 1f
+                                            update = { glView ->
+                                                glView.setHorizontalFlip(unmirrorFrontPreview)
+                                                glView.updateGrading(uiState.selectedPreset.grading)
                                             },
                                             modifier = Modifier.fillMaxSize()
                                         )
+                                    } else {
+                                        val useCompatibleMode = isEmulatorEnv || unmirrorFrontPreview
+                                        key(useCompatibleMode) {
+                                            AndroidView(
+                                                factory = { ctx ->
+                                                    PreviewView(ctx).apply {
+                                                        scaleType = PreviewView.ScaleType.FILL_CENTER
+                                                        implementationMode = if (useCompatibleMode) {
+                                                            PreviewView.ImplementationMode.COMPATIBLE
+                                                        } else {
+                                                            PreviewView.ImplementationMode.PERFORMANCE
+                                                        }
+                                                        scaleX = if (unmirrorFrontPreview) -1f else 1f
+                                                        previewViewRef = this
+                                                    }
+                                                },
+                                                update = { pv ->
+                                                    pv.scaleX = if (unmirrorFrontPreview) -1f else 1f
+                                                },
+                                                modifier = Modifier.fillMaxSize()
+                                            )
+                                        }
                                     }
 
                                     ViewfinderReticleOverlay(
                                         focusOffset = focusIndicatorOffset,
                                         isStrip = uiState.selectedFormat.isStrip
                                     )
+
+                                    // Floating film preset name pill shown briefly on tap or swipe
+                                    androidx.compose.animation.AnimatedVisibility(
+                                        visible = showPresetBadgeOverlay,
+                                        enter = fadeIn(tween(150)),
+                                        exit = fadeOut(tween(260)),
+                                        modifier = Modifier
+                                            .align(Alignment.Center)
+                                    ) {
+                                        Surface(
+                                            shape = RoundedCornerShape(14.dp),
+                                            color = Color.Black.copy(alpha = 0.68f),
+                                            border = androidx.compose.foundation.BorderStroke(
+                                                0.8.dp,
+                                                PaperIvory.copy(alpha = 0.28f)
+                                            ),
+                                            modifier = Modifier.testTag("camera_preset_toast_badge")
+                                        ) {
+                                            Column(
+                                                horizontalAlignment = Alignment.CenterHorizontally,
+                                                modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp)
+                                            ) {
+                                                Text(
+                                                    text = uiState.selectedPreset.name,
+                                                    style = MaterialTheme.typography.titleSmall,
+                                                    color = PaperIvory,
+                                                    fontWeight = FontWeight.SemiBold
+                                                )
+                                                Text(
+                                                    text = uiState.selectedPreset.collection.uppercase(Locale.US),
+                                                    fontFamily = JetBrainsMonoFamily,
+                                                    fontSize = 9.sp,
+                                                    color = MustardGold
+                                                )
+                                            }
+                                        }
+                                    }
 
                                     // Development-only indicator when an emulator/external laptop webcam is active
                                     if (BuildConfig.DEBUG && uiState.isUsingEmulatorWebcam) {
@@ -1095,61 +1367,80 @@ fun CameraScreen(
                                     }
                                 }
 
-                                if (uiState.supportsZoom) {
-                                    ZoomControlBar(
-                                        currentZoom = uiState.zoomRatio,
-                                        minZoom = uiState.minZoomRatio,
-                                        maxZoom = uiState.maxZoomRatio,
-                                        onZoomSelected = { z ->
-                                            viewModel.soundAndHaptics.playButtonTap()
-                                            viewModel.setZoomRatio(z)
-                                        },
+                                // Dynamic Hardware-Only Optical Lens Selector (plus optional developer-only Emulator Preview Mode)
+                                if (!fallbackToPreviewView && (uiState.visibleOpticalLenses.isNotEmpty() || uiState.isEmulatorLensDemoActive)) {
+                                    OpticalLensSelectorBar(
+                                        verifiedLenses = uiState.visibleOpticalLenses,
+                                        activeLens = uiState.activePhysicalLens,
+                                        displayMode = uiState.lensDisplayMode,
+                                        verificationState = uiState.verificationState,
+                                        isSwitchingLens = uiState.isSwitchingLens,
+                                        selectedVariableFocalMm = uiState.manualControls.selectedOpticalFocalLengthMm,
+                                        onSelectLens = { viewModel.selectPhysicalLens(it) },
+                                        onToggleDisplayMode = { viewModel.toggleLensDisplayMode() },
+                                        onVariableFocalChanged = { viewModel.updateVariableOpticalFocalLength(it) },
+                                        isEmulatorDemoActive = uiState.isEmulatorLensDemoActive,
+                                        selectedEmulatorDemoLens = uiState.selectedEmulatorDemoLens,
+                                        onSelectEmulatorDemoLens = { viewModel.selectEmulatorDemoLens(it) },
                                         modifier = Modifier
                                             .align(Alignment.BottomCenter)
-                                            .padding(bottom = 8.dp)
+                                            .padding(bottom = 8.dp, start = 8.dp, end = 8.dp)
                                     )
                                 }
                             }
                         }
                     }
 
-                    Spacer(modifier = Modifier.height(8.dp))
-
-                    val quickFilters = remember { FilmFilter.entries.take(7) }
-                    LazyRow(
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        contentPadding = PaddingValues(horizontal = 4.dp),
-                        modifier = Modifier.fillMaxWidth()
+                    // Collapsible Capability-Aware Hardware Pro Controls (EV, ISO, Shutter, MF, WB, OIS, RAW, HEIF)
+                    AnimatedVisibility(
+                        visible = !fallbackToPreviewView &&
+                            uiState.showProControls &&
+                            uiState.activePhysicalLens != null &&
+                            uiState.hasProCapabilities
                     ) {
-                        items(quickFilters, key = { it.name }) { filter ->
-                            val selected = uiState.selectedFilter == filter
-                            Box(
-                                modifier = Modifier
-                                    .minimumInteractiveComponentSize()
-                                    .clip(RoundedCornerShape(10.dp))
-                                    .background(
-                                        if (selected) TerracottaCoral
-                                        else Color.White.copy(alpha = 0.09f)
-                                    )
-                                    .clickable { viewModel.selectFilter(filter) }
-                                    .padding(horizontal = 10.dp, vertical = 6.dp)
-                                    .testTag("camera_filter_${filter.name.lowercase(Locale.US)}"),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                Text(
-                                    text = filter.shortName,
-                                    style = MaterialTheme.typography.labelMedium,
-                                    color = if (selected) Color.White else Color(0xFFDCD3C8)
-                                )
-                            }
+                        uiState.activePhysicalLens?.let { currentLens ->
+                            ProManualControlsBar(
+                                lens = currentLens,
+                                controls = uiState.manualControls,
+                                onUpdateControls = { viewModel.updateManualControls(it) },
+                                onResetControls = { viewModel.resetManualControls() },
+                                modifier = Modifier.padding(top = 6.dp)
+                            )
                         }
                     }
 
                     Spacer(modifier = Modifier.height(6.dp))
+
+                    val carouselPresets = remember(
+                        uiState.activePresetCategory,
+                        userSettings.favoritePresetIds,
+                        userSettings.recentPresetIds
+                    ) {
+                        val filtered = PresetRegistry.filterPresets(
+                            category = uiState.activePresetCategory,
+                            query = "",
+                            favoriteIds = userSettings.favoritePresetIds,
+                            recentIds = userSettings.recentPresetIds
+                        )
+                        if (filtered.isEmpty()) PresetRegistry.allPresets else filtered
+                    }
+                    PresetThumbnailCarousel(
+                        presets = carouselPresets,
+                        selectedPresetId = uiState.selectedPresetId,
+                        favoriteIds = userSettings.favoritePresetIds,
+                        thumbnailCache = presetThumbnailCache,
+                        activeCategory = uiState.activePresetCategory,
+                        onSelectPreset = { viewModel.selectPreset(it) },
+                        onOpenBrowser = { showPresetBrowser = true },
+                        darkChassis = true,
+                        thumbSize = 50.dp
+                    )
+
+                    Spacer(modifier = Modifier.height(4.dp))
                     Box(
                         modifier = Modifier
                             .fillMaxWidth(0.72f)
-                            .height(5.dp)
+                            .height(4.dp)
                             .clip(RoundedCornerShape(3.dp))
                             .background(CameraSlotDark)
                             .border(0.5.dp, Color.White.copy(alpha = 0.14f), RoundedCornerShape(3.dp))
@@ -1157,45 +1448,91 @@ fun CameraScreen(
                 }
             }
 
-            Spacer(modifier = Modifier.height(10.dp))
+            Spacer(modifier = Modifier.height(3.dp))
 
-            // Photo Format Selector Strip
+            // Evenly distributed 4-pill Photo Format Selector Bar (Mini, Square, Strip, Standard)
             val formats = remember { PhotoFormat.entries }
-            LazyRow(
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                contentPadding = PaddingValues(horizontal = 2.dp),
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalAlignment = Alignment.CenterVertically,
                 modifier = Modifier.fillMaxWidth()
             ) {
-                items(formats, key = { it.name }) { format ->
+                formats.forEach { format ->
                     val selected = uiState.selectedFormat == format
-                    Surface(
-                        onClick = { viewModel.selectFormat(format) },
-                        shape = RoundedCornerShape(14.dp),
-                        color = if (selected) EspressoCharcoal else MaterialTheme.colorScheme.surfaceContainerLowest,
-                        border = androidx.compose.foundation.BorderStroke(
-                            1.dp,
-                            if (selected) EspressoCharcoal else MaterialTheme.colorScheme.outline
-                        ),
-                        modifier = Modifier.testTag("format_chip_${format.name.lowercase(Locale.US)}")
+                    val interactionSource = remember(format.name) { MutableInteractionSource() }
+                    val isPressed by interactionSource.collectIsPressedAsState()
+                    val pillScale by animateFloatAsState(
+                        targetValue = if (isPressed) 0.95f else 1f,
+                        animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
+                        label = "formatPillScale_${format.name}"
+                    )
+                    val containerColor by animateColorAsState(
+                        targetValue = if (selected) EspressoCharcoal else MaterialTheme.colorScheme.surfaceContainerLowest,
+                        animationSpec = tween(durationMillis = 180),
+                        label = "formatPillBg_${format.name}"
+                    )
+                    val contentColor by animateColorAsState(
+                        targetValue = if (selected) PaperIvory else MaterialTheme.colorScheme.onSurface,
+                        animationSpec = tween(durationMillis = 180),
+                        label = "formatPillText_${format.name}"
+                    )
+                    val borderColor by animateColorAsState(
+                        targetValue = if (selected) EspressoCharcoal else MaterialTheme.colorScheme.outline,
+                        animationSpec = tween(durationMillis = 180),
+                        label = "formatPillBorder_${format.name}"
+                    )
+
+                    Box(
+                        contentAlignment = Alignment.Center,
+                        modifier = Modifier
+                            .weight(1f)
+                            .minimumInteractiveComponentSize()
+                            .heightIn(min = 48.dp)
+                            .clickable(
+                                interactionSource = interactionSource,
+                                indication = null,
+                                onClick = { viewModel.selectFormat(format) }
+                            )
+                            .testTag("format_chip_${format.name.lowercase(Locale.US)}")
                     ) {
-                        Text(
-                            text = format.shortLabel,
-                            style = MaterialTheme.typography.labelMedium,
-                            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
-                            color = if (selected) PaperIvory else MaterialTheme.colorScheme.onSurface,
-                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 9.dp)
-                        )
+                        Box(
+                            contentAlignment = Alignment.Center,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(34.dp)
+                                .scale(pillScale)
+                                .clip(RoundedCornerShape(50))
+                                .background(containerColor)
+                                .border(
+                                    width = 1.dp,
+                                    color = borderColor,
+                                    shape = RoundedCornerShape(50)
+                                )
+                                .indication(interactionSource, ripple(bounded = true))
+                                .padding(horizontal = 6.dp)
+                        ) {
+                            Text(
+                                text = format.shortLabel,
+                                style = MaterialTheme.typography.labelMedium.copy(fontSize = 12.sp),
+                                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                                color = contentColor,
+                                maxLines = 1,
+                                softWrap = false,
+                                overflow = TextOverflow.Ellipsis,
+                                textAlign = TextAlign.Center
+                            )
+                        }
                     }
                 }
             }
 
-            Spacer(modifier = Modifier.height(10.dp))
+            Spacer(modifier = Modifier.height(2.dp))
 
             // Bottom Tactile Shutter Deck
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 8.dp, vertical = 4.dp),
+                    .padding(horizontal = 8.dp, vertical = 2.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween
             ) {
@@ -1269,14 +1606,18 @@ fun CameraScreen(
                     enabled = hasCameraPermission &&
                         uiState.cameraUnavailableError == null &&
                         !uiState.isCapturing &&
+                        !uiState.isSwitchingLens &&
                         !islandSession.isBusyWithCapture &&
                         !islandSession.isPrintOverlayActive,
-                    isCapturing = uiState.isCapturing || islandSession.stage == DynamicIslandStage.CAPTURING,
+                    isCapturing = uiState.isCapturing ||
+                        uiState.isSwitchingLens ||
+                        islandSession.stage == DynamicIslandStage.CAPTURING,
                     onClick = { triggerCapture() },
                     modifier = Modifier.testTag("camera_shutter_button")
                 )
 
-                val switchEnabled = uiState.canSwitchCameras || uiState.availableCameras.isEmpty()
+                val switchEnabled = !uiState.isSwitchingLens &&
+                    (uiState.canSwitchCameras || uiState.availableCameras.isEmpty())
                 Surface(
                     onClick = {
                         flipRotationTarget += 180f
@@ -1337,7 +1678,7 @@ fun CameraScreen(
             onShare = {
                 viewModel.saveAndSharePrint { shareIntent ->
                     runCatching {
-                        context.startActivity(Intent.createChooser(shareIntent, "Share Snapora Print"))
+                        context.startActivity(Intent.createChooser(shareIntent, "Share RetroGrade Print"))
                     }
                 }
             },
@@ -1352,6 +1693,22 @@ fun CameraScreen(
                 .navigationBarsPadding()
                 .padding(bottom = 16.dp)
         )
+
+        if (showPresetBrowser) {
+            PresetBrowserBottomSheet(
+                selectedPresetId = uiState.selectedPresetId,
+                activeCategory = uiState.activePresetCategory,
+                searchQuery = uiState.presetSearchQuery,
+                favoriteIds = userSettings.favoritePresetIds,
+                recentIds = userSettings.recentPresetIds,
+                thumbnailCache = presetThumbnailCache,
+                onSelectCategory = { viewModel.selectPresetCategory(it) },
+                onSearchQueryChange = { viewModel.updatePresetSearchQuery(it) },
+                onSelectPreset = { viewModel.selectPreset(it) },
+                onToggleFavorite = { viewModel.toggleFavoritePreset(it) },
+                onDismiss = { showPresetBrowser = false }
+            )
+        }
     }
 }
 
@@ -1404,53 +1761,6 @@ private fun ShutterButton(
                     color = Color.White,
                     strokeWidth = 2.5.dp,
                     modifier = Modifier.size(26.dp)
-                )
-            }
-        }
-    }
-}
-
-@Composable
-private fun ZoomControlBar(
-    currentZoom: Float,
-    minZoom: Float,
-    maxZoom: Float,
-    onZoomSelected: (Float) -> Unit,
-    modifier: Modifier = Modifier
-) {
-    val stops = remember(minZoom, maxZoom) {
-        buildList {
-            if (minZoom <= 0.7f) add(0.6f)
-            add(1f)
-            if (maxZoom >= 2f) add(2f)
-            if (maxZoom >= 3f) add(3f)
-        }
-    }
-
-    Row(
-        modifier = modifier
-            .clip(RoundedCornerShape(20.dp))
-            .background(Color.Black.copy(alpha = 0.48f))
-            .padding(horizontal = 6.dp, vertical = 2.dp),
-        horizontalArrangement = Arrangement.spacedBy(4.dp),
-        verticalAlignment = Alignment.CenterVertically
-    ) {
-        stops.forEach { stop ->
-            val isActive = kotlin.math.abs(currentZoom - stop) < 0.25f
-            Box(
-                modifier = Modifier
-                    .minimumInteractiveComponentSize()
-                    .clip(CircleShape)
-                    .background(if (isActive) TerracottaCoral else Color.Transparent)
-                    .clickable { onZoomSelected(stop) }
-                    .padding(horizontal = 8.dp, vertical = 4.dp),
-                contentAlignment = Alignment.Center
-            ) {
-                Text(
-                    text = if (stop == 1f) "1x" else if (stop < 1f) ".6x" else "${stop.toInt()}x",
-                    fontFamily = JetBrainsMonoFamily,
-                    fontSize = 11.sp,
-                    color = Color.White
                 )
             }
         }

@@ -74,16 +74,17 @@ object CutoutGeometryCalculator {
             .filter { it.width() > 0 && it.height() > 0 && it.top <= safeStatusH + dp(20f) }
             .minByOrNull { it.top }
 
-        val minExpandedW = dp(176f)
-        val idealExpandedW = dp(204f).coerceAtMost((safeScreenW * 0.62f).roundToInt())
-        val idealExpandedH = dp(48f)
+        // Compact, sleek Dynamic Island sizing (~22-24% narrower, ~18-20% shorter) responsive to screen width
         val horizontalMargin = dp(12f)
+        val minExpandedW = dp(136f)
+        val idealExpandedW = dp(156f).coerceAtMost((safeScreenW * 0.48f).roundToInt())
+        val idealExpandedH = dp(39f)
 
         if (topCutout == null) {
-            // Device has no top cutout (or Android 8.0 / 8.1): tasteful top-center simulated pill
-            val topY = max(dp(8f), (safeStatusH - dp(20f)).coerceAtLeast(dp(8f)))
-            val collapsedW = dp(42f)
-            val collapsedH = dp(26f)
+            // Device has no top cutout (or Android 8.0 / 8.1): centered compact pill positioned cleanly below status bar
+            val topY = max(dp(6f), safeStatusH + dp(2f))
+            val collapsedW = dp(34f)
+            val collapsedH = dp(22f)
             val centerX = safeScreenW / 2
             val collapsedRect = Rect(
                 centerX - collapsedW / 2,
@@ -91,7 +92,8 @@ object CutoutGeometryCalculator {
                 centerX + collapsedW / 2,
                 topY + (idealExpandedH + collapsedH) / 2
             )
-            val expandedW = idealExpandedW.coerceAtLeast(minExpandedW)
+            val maxAllowedW = (safeScreenW - horizontalMargin * 2).coerceAtLeast(collapsedW)
+            val expandedW = idealExpandedW.coerceAtLeast(minExpandedW).coerceAtMost(maxAllowedW)
             val expandedRect = Rect(
                 (centerX - expandedW / 2).coerceAtLeast(horizontalMargin),
                 topY,
@@ -106,7 +108,7 @@ object CutoutGeometryCalculator {
                 expandedRectPx = expandedRect,
                 screenWidthPx = safeScreenW,
                 screenHeightPx = safeScreenH,
-                topClearancePx = expandedRect.bottom + dp(10f)
+                topClearancePx = expandedRect.bottom + dp(6f)
             )
         }
 
@@ -123,44 +125,44 @@ object CutoutGeometryCalculator {
             else -> CutoutType.CENTER_PUNCH_HOLE
         }
 
-        // Collapsed capsule tightly encloses the real cutout with subtle optical bezel padding
-        val bezelPadX = dp(6f)
-        val bezelPadY = dp(4f)
-        val collapsedTop = (topCutout.top - bezelPadY).coerceAtLeast(dp(4f))
-        val collapsedBottom = max(topCutout.bottom + bezelPadY, collapsedTop + dp(26f))
+        // Collapsed capsule tightly encloses the real cutout with minimal optical bezel padding
+        val bezelPadX = dp(5f)
+        val bezelPadY = dp(3f)
+        val collapsedTop = (topCutout.top - bezelPadY).coerceAtLeast(dp(3f))
+        val collapsedBottom = max(topCutout.bottom + bezelPadY, collapsedTop + dp(22f))
         val collapsedLeft = (topCutout.left - bezelPadX).coerceAtLeast(horizontalMargin / 2)
         val collapsedRight = (topCutout.right + bezelPadX).coerceAtMost(safeScreenW - horizontalMargin / 2)
         val collapsedRect = Rect(collapsedLeft, collapsedTop, collapsedRight, collapsedBottom)
 
-        // Expanded capsule must ALWAYS fully enclose the physical cutout horizontally and vertically
+        // Expanded capsule stays compact while ALWAYS fully enclosing the physical cutout
         val targetExpandedW = max(
             idealExpandedW.coerceAtLeast(minExpandedW),
-            topCutout.width() + dp(68f)
+            topCutout.width() + dp(50f)
         ).coerceAtMost(safeScreenW - horizontalMargin * 2)
 
         val targetExpandedH = max(
             idealExpandedH,
-            topCutout.height() + dp(16f)
-        ).coerceAtMost(dp(58f))
+            topCutout.height() + dp(10f)
+        ).coerceAtMost(dp(48f))
 
-        // Vertical anchoring: keep the physical camera lens centered or comfortably inside the black pill
-        val expandedTop = (topCutout.top - dp(5f))
+        // Vertical anchoring: keep the physical camera lens cleanly inside the slim black pill
+        val expandedTop = (topCutout.top - dp(4f))
             .coerceAtMost(topCutout.top)
-            .coerceAtLeast(dp(4f))
-        val expandedBottom = max(expandedTop + targetExpandedH, topCutout.bottom + dp(8f))
+            .coerceAtLeast(dp(3f))
+        val expandedBottom = max(expandedTop + targetExpandedH, topCutout.bottom + dp(4f))
 
         // Horizontal anchoring adapts to center vs. left corner vs. right corner punch-holes
         val rawLeft = when (cutoutType) {
             CutoutType.LEFT_CORNER_PUNCH_HOLE -> {
                 // Anchor near the left punch-hole and expand cleanly rightward
-                min(topCutout.left - dp(10f), safeScreenW - horizontalMargin - targetExpandedW)
+                min(topCutout.left - dp(8f), safeScreenW - horizontalMargin - targetExpandedW)
             }
             CutoutType.RIGHT_CORNER_PUNCH_HOLE -> {
                 // Anchor near the right punch-hole and expand cleanly leftward
-                max(topCutout.right + dp(10f) - targetExpandedW, horizontalMargin)
+                max(topCutout.right + dp(8f) - targetExpandedW, horizontalMargin)
             }
             else -> {
-                // Centered on the real cutout center
+                // Horizontally centered on the real cutout center
                 (cutoutCenterX - targetExpandedW / 2f).roundToInt()
             }
         }
@@ -169,12 +171,12 @@ object CutoutGeometryCalculator {
         var expandedRight = expandedLeft + targetExpandedW
 
         // Guarantee physical cutout is completely enclosed inside expanded pill
-        if (expandedLeft > topCutout.left - dp(6f)) {
-            expandedLeft = (topCutout.left - dp(6f)).coerceAtLeast(dp(4f))
+        if (expandedLeft > topCutout.left - dp(5f)) {
+            expandedLeft = (topCutout.left - dp(5f)).coerceAtLeast(dp(4f))
             expandedRight = (expandedLeft + targetExpandedW).coerceAtMost(safeScreenW - dp(4f))
         }
-        if (expandedRight < topCutout.right + dp(6f)) {
-            expandedRight = (topCutout.right + dp(6f)).coerceAtMost(safeScreenW - dp(4f))
+        if (expandedRight < topCutout.right + dp(5f)) {
+            expandedRight = (topCutout.right + dp(5f)).coerceAtMost(safeScreenW - dp(4f))
             expandedLeft = (expandedRight - targetExpandedW).coerceAtLeast(dp(4f))
         }
 
@@ -188,7 +190,7 @@ object CutoutGeometryCalculator {
             expandedRectPx = expandedRect,
             screenWidthPx = safeScreenW,
             screenHeightPx = safeScreenH,
-            topClearancePx = expandedRect.bottom + dp(10f)
+            topClearancePx = max(expandedRect.bottom, safeStatusH) + dp(6f)
         )
     }
 }

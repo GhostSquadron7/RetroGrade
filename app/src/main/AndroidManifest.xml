@@ -23,6 +23,7 @@
         android:theme="@style/Theme.Snapora">
         <activity
             android:name=".MainActivity"
+            android:configChanges="uiMode"
             android:exported="true"
             android:theme="@style/Theme.Snapora"
             android:windowSoftInputMode="adjustResize">

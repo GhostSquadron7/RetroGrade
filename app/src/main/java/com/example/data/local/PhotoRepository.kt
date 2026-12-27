@@ -10,11 +10,13 @@ import android.os.Build
 import android.os.Environment
 import android.provider.MediaStore
 import androidx.core.content.FileProvider
+import com.example.camera.PhysicalCameraVerifier
 import com.example.data.model.FilmFilter
 import com.example.data.model.PhotoEditState
 import com.example.data.model.PhotoFormat
 import com.example.data.model.PolaroidFrameStyle
 import com.example.imaging.PolaroidImageProcessor
+import com.example.preset.PresetRegistry
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.withContext
@@ -30,8 +32,33 @@ class PhotoRepository(
     private val photoDao: PhotoDao,
     private val processor: PolaroidImageProcessor
 ) {
+    companion object {
+        const val MIN_REQUIRED_STORAGE_BYTES: Long = 16L * 1024L * 1024L
+        const val MIN_TEMP_CLEANUP_AGE_MS: Long = 60_000L
+    }
+
     private val photosDir: File
         get() = File(context.filesDir, "photos").apply { if (!exists()) mkdirs() }
+
+    /**
+     * Verifies that [candidate] resolves strictly inside RetroGrade's private [photosDir]
+     * after canonicalization, blocking path-traversal attempts (`..` or symlinks).
+     */
+    fun isAllowedCapturePath(path: String): Boolean {
+        if (path.isBlank()) return false
+        return runCatching {
+            val baseCanonical = photosDir.canonicalPath
+            val targetCanonical = File(path).canonicalPath
+            targetCanonical.startsWith(baseCanonical + File.separator)
+        }.getOrDefault(false)
+    }
+
+    private fun ensureSufficientStorage() {
+        val available = photosDir.usableSpace
+        if (available in 1 until MIN_REQUIRED_STORAGE_BYTES) {
+            error("Not enough free storage space to save photo. Free up at least 16 MB and try again.")
+        }
+    }
 
     fun observeAllNewest(): Flow<List<PhotoEntity>> = photoDao.observeAllNewestFirst()
     fun observeAllOldest(): Flow<List<PhotoEntity>> = photoDao.observeAllOldestFirst()
@@ -74,27 +101,38 @@ class PhotoRepository(
         frameStyle: PolaroidFrameStyle,
         caption: String,
         showDateStamp: Boolean,
-        autoExportToGallery: Boolean
+        autoExportToGallery: Boolean,
+        presetId: String? = null
     ): Result<PhotoEntity> = withContext(Dispatchers.IO) {
         runCatching {
+            ensureSufficientStorage()
             val timestamp = System.currentTimeMillis()
             val decoded = processor.decodeBitmapSafely(originalFile.absolutePath, maxDimension = 2400)
                 ?: error("Could not read captured image file.")
+
+            val resolvedPreset = if (!presetId.isNullOrBlank()) {
+                PresetRegistry.findById(presetId)
+            } else {
+                PresetRegistry.fromLegacyFilter(filter)
+            }
+
+            val editState = PhotoEditState(
+                filter = resolvedPreset.legacyFilter,
+                presetId = resolvedPreset.id,
+                format = format,
+                frameStyle = frameStyle,
+                caption = caption,
+                showDateStamp = showDateStamp
+            )
 
             val renderedFile = File(photosDir, "print_${nextUniqueToken(timestamp)}.jpg")
             val width: Int
             val height: Int
             var rendered: Bitmap? = null
             try {
-                val editState = PhotoEditState(
-                    filter = filter,
-                    format = format,
-                    frameStyle = frameStyle,
-                    caption = caption,
-                    showDateStamp = showDateStamp
-                )
                 rendered = processor.renderFinalPrint(decoded, editState, timestamp)
                 writeHighQualityJpeg(rendered, renderedFile)
+                PhysicalCameraVerifier.copyCameraExifMetadata(originalFile, renderedFile)
                 width = rendered.width
                 height = rendered.height
             } finally {
@@ -108,11 +146,12 @@ class PhotoRepository(
                 caption = caption.trim(),
                 formatName = format.name,
                 frameStyleName = frameStyle.name,
-                filterName = filter.name,
+                filterName = resolvedPreset.id,
                 createdAt = timestamp,
                 updatedAt = timestamp,
                 width = width,
-                height = height
+                height = height,
+                editStateJson = editState.toJson()
             )
             val id = photoDao.insert(entity)
             val savedEntity = entity.copy(id = id)
@@ -125,17 +164,29 @@ class PhotoRepository(
     }
 
     /**
-     * Imports an image selected through Android's zero-permission Photo Picker into Snapora.
+     * Imports an image selected through Android's zero-permission Photo Picker into RetroGrade.
      */
     suspend fun importFromUri(
         uri: Uri,
         format: PhotoFormat,
-        showDateStamp: Boolean
+        showDateStamp: Boolean,
+        presetId: String = PresetRegistry.defaultCameraPreset.id
     ): Result<PhotoEntity> = withContext(Dispatchers.IO) {
         runCatching {
+            ensureSufficientStorage()
             val timestamp = System.currentTimeMillis()
             val decoded = processor.decodeUriSafely(uri, maxDimension = 2400)
                 ?: error("Unable to open selected image.")
+
+            val resolvedPreset = PresetRegistry.findById(presetId)
+            val editState = PhotoEditState(
+                filter = resolvedPreset.legacyFilter,
+                presetId = resolvedPreset.id,
+                format = format,
+                frameStyle = PolaroidFrameStyle.CLASSIC_WHITE,
+                caption = "",
+                showDateStamp = showDateStamp
+            )
 
             val token = nextUniqueToken(timestamp)
             val originalFile = File(photosDir, "orig_${token}.jpg")
@@ -146,13 +197,6 @@ class PhotoRepository(
             try {
                 writeHighQualityJpeg(decoded, originalFile)
 
-                val editState = PhotoEditState(
-                    filter = FilmFilter.POLAROID_600,
-                    format = format,
-                    frameStyle = PolaroidFrameStyle.CLASSIC_WHITE,
-                    caption = "",
-                    showDateStamp = showDateStamp
-                )
                 rendered = processor.renderFinalPrint(decoded, editState, timestamp)
                 writeHighQualityJpeg(rendered, renderedFile)
                 width = rendered.width
@@ -168,11 +212,12 @@ class PhotoRepository(
                 caption = "",
                 formatName = format.name,
                 frameStyleName = PolaroidFrameStyle.CLASSIC_WHITE.name,
-                filterName = FilmFilter.POLAROID_600.name,
+                filterName = resolvedPreset.id,
                 createdAt = timestamp,
                 updatedAt = timestamp,
                 width = width,
-                height = height
+                height = height,
+                editStateJson = editState.toJson()
             )
             val id = photoDao.insert(entity)
             entity.copy(id = id)
@@ -187,6 +232,7 @@ class PhotoRepository(
         editState: PhotoEditState
     ): Result<PhotoEntity> = withContext(Dispatchers.IO) {
         runCatching {
+            ensureSufficientStorage()
             val existing = photoDao.getById(photoId) ?: error("Photo no longer exists.")
             val source = processor.decodeBitmapSafely(existing.originalPath, maxDimension = 2400)
                 ?: processor.decodeBitmapSafely(existing.renderedPath, maxDimension = 2400)
@@ -199,6 +245,7 @@ class PhotoRepository(
             try {
                 rendered = processor.renderFinalPrint(source, editState, existing.createdAt)
                 writeHighQualityJpeg(rendered, newRenderedFile)
+                PhysicalCameraVerifier.copyCameraExifMetadata(File(existing.originalPath), newRenderedFile)
                 width = rendered.width
                 height = rendered.height
             } finally {
@@ -206,21 +253,26 @@ class PhotoRepository(
                 if (rendered != null && !rendered.isRecycled) rendered.recycle()
             }
 
-            // Remove old rendered file if distinct from original
+            // Remove old rendered file if distinct from original and confined to photosDir
             val oldRendered = File(existing.renderedPath)
-            if (oldRendered.exists() && oldRendered.absolutePath != existing.originalPath) {
+            if (isAllowedCapturePath(existing.renderedPath) &&
+                oldRendered.exists() &&
+                oldRendered.absolutePath != existing.originalPath
+            ) {
                 oldRendered.delete()
             }
 
+            val persistedFilterName = editState.presetId.ifBlank { editState.filter.name }
             val updated = existing.copy(
                 renderedPath = newRenderedFile.absolutePath,
                 caption = editState.caption.trim(),
                 formatName = editState.format.name,
                 frameStyleName = editState.frameStyle.name,
-                filterName = editState.filter.name,
+                filterName = persistedFilterName,
                 updatedAt = System.currentTimeMillis(),
                 width = width,
-                height = height
+                height = height,
+                editStateJson = editState.toJson()
             )
             photoDao.update(updated)
             updated
@@ -233,17 +285,23 @@ class PhotoRepository(
 
     suspend fun deletePhoto(photo: PhotoEntity) = withContext(Dispatchers.IO) {
         photoDao.deleteById(photo.id)
-        runCatching { File(photo.renderedPath).delete() }
-        runCatching { File(photo.originalPath).delete() }
+        if (isAllowedCapturePath(photo.renderedPath)) {
+            runCatching { File(photo.renderedPath).delete() }
+        }
+        if (isAllowedCapturePath(photo.originalPath)) {
+            runCatching { File(photo.originalPath).delete() }
+        }
     }
 
-    suspend fun discardCaptureFile(path: String) = withContext(Dispatchers.IO) {
-        runCatching { File(path).delete() }
+    suspend fun discardCaptureFile(path: String): Boolean = withContext(Dispatchers.IO) {
+        if (!isAllowedCapturePath(path)) return@withContext false
+        runCatching { File(path).delete() }.getOrDefault(false)
     }
 
     /**
-     * Removes leftover .tmp files and orphaned capture JPEGs older than 24 hours that are
-     * no longer referenced in Room (e.g. after an unexpected process kill mid-capture).
+     * Removes leftover .tmp files (older than 60s so active writes are never touched) and
+     * orphaned capture JPEGs older than [minAgeMs] that are no longer referenced in Room
+     * (e.g. after an unexpected process kill mid-capture).
      * Returns the count of deleted orphan files.
      */
     suspend fun cleanupOrphanTempFiles(
@@ -256,10 +314,11 @@ class PhotoRepository(
         var removed = 0
         for (file in files) {
             if (!file.isFile) continue
-            val isTemp = file.name.endsWith(".tmp")
+            val ageMs = now - file.lastModified()
+            val isStaleTemp = file.name.endsWith(".tmp") && ageMs >= MIN_TEMP_CLEANUP_AGE_MS
             val isStaleUnreferenced = !referencedPaths.contains(file.absolutePath) &&
-                (now - file.lastModified() >= minAgeMs)
-            if (isTemp || isStaleUnreferenced) {
+                ageMs >= minAgeMs
+            if (isStaleTemp || isStaleUnreferenced) {
                 if (file.delete()) removed++
             }
         }
@@ -267,7 +326,7 @@ class PhotoRepository(
     }
 
     /**
-     * Saves the rendered Polaroid print into the Android system Gallery (Pictures/Snapora)
+     * Saves the rendered Polaroid print into the Android system Gallery (Pictures/RetroGrade)
      * preserving full image quality via MediaStore.
      */
     suspend fun exportToAndroidGallery(photo: PhotoEntity): Result<Uri> = withContext(Dispatchers.IO) {
@@ -276,13 +335,13 @@ class PhotoRepository(
             if (!sourceFile.exists()) error("Rendered photo file missing.")
 
             val timestampStr = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date(photo.createdAt))
-            val fileName = "SNAPORA_${timestampStr}_${photo.id}.jpg"
+            val fileName = "RetroGrade_${timestampStr}_${photo.id}.jpg"
 
             val values = ContentValues().apply {
                 put(MediaStore.Images.Media.DISPLAY_NAME, fileName)
                 put(MediaStore.Images.Media.MIME_TYPE, "image/jpeg")
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                    put(MediaStore.Images.Media.RELATIVE_PATH, "${Environment.DIRECTORY_PICTURES}/Snapora")
+                    put(MediaStore.Images.Media.RELATIVE_PATH, "${Environment.DIRECTORY_PICTURES}/RetroGrade")
                     put(MediaStore.Images.Media.IS_PENDING, 1)
                 }
             }

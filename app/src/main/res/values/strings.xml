@@ -1,5 +1,5 @@
 <resources>
-    <string name="app_name">Snapora</string>
+    <string name="app_name">RetroGrade</string>
     <string name="app_tagline">Every moment deserves a print.</string>
 
     <!-- Onboarding -->
@@ -15,7 +15,7 @@
 
     <!-- Camera -->
     <string name="camera_permission_title">Camera Access Needed</string>
-    <string name="camera_permission_desc">Snapora needs your camera to capture real instant photographs. Everything stays privately on your device.</string>
+    <string name="camera_permission_desc">RetroGrade needs your camera to capture real instant photographs. Everything stays privately on your device.</string>
     <string name="camera_permission_grant">Allow Camera</string>
     <string name="camera_permission_settings">Open Settings</string>
     <string name="camera_unavailable_title">Camera Unavailable</string>
@@ -56,12 +56,15 @@
     <string name="gallery_filter_all">All</string>
     <string name="gallery_filter_favorites">Favorites</string>
     <string name="gallery_delete_title">Delete this print?</string>
-    <string name="gallery_delete_desc">This permanently removes the photo from Snapora on your device.</string>
+    <string name="gallery_delete_desc">This permanently removes the photo from RetroGrade on your device.</string>
     <string name="gallery_delete_confirm">Delete</string>
     <string name="gallery_cancel">Cancel</string>
 
     <!-- Settings & Privacy -->
     <string name="settings_title">Settings</string>
     <string name="privacy_title">Privacy Policy</string>
+    <string name="camera_diagnostics_title">Camera Hardware Info</string>
+    <string name="camera_diagnostics_export">Export Diagnostic Report</string>
+    <string name="camera_diagnostics_rescan">Rescan camera hardware</string>
     <string name="cd_back">Navigate back</string>
 </resources>

@@ -3,13 +3,12 @@ package com.example.ui.theme
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Shapes
-import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.dp
 
-private val SnaporaLightScheme = lightColorScheme(
+val SnaporaLightColorScheme = lightColorScheme(
     primary = TerracottaCoral,
     onPrimary = Color.White,
     primaryContainer = TerracottaSoft,
@@ -36,33 +35,6 @@ private val SnaporaLightScheme = lightColorScheme(
     onError = Color.White
 )
 
-private val SnaporaDarkScheme = darkColorScheme(
-    primary = TerracottaGlow,
-    onPrimary = DarkroomBg,
-    primaryContainer = Color(0xFF4D2A20),
-    onPrimaryContainer = TerracottaSoft,
-    secondary = Color(0xFF8FB096),
-    onSecondary = DarkroomBg,
-    secondaryContainer = Color(0xFF28372B),
-    onSecondaryContainer = SageSoft,
-    tertiary = MustardGold,
-    onTertiary = DarkroomBg,
-    background = DarkroomBg,
-    onBackground = DarkroomText,
-    surface = DarkroomSurface,
-    onSurface = DarkroomText,
-    surfaceVariant = DarkroomSurfaceHigh,
-    onSurfaceVariant = DarkroomMuted,
-    surfaceContainerLowest = DarkroomBg,
-    surfaceContainerLow = DarkroomSurface,
-    surfaceContainer = DarkroomSurface,
-    surfaceContainerHigh = DarkroomSurfaceHigh,
-    outline = DarkroomBorder,
-    outlineVariant = Color(0xFF332D28),
-    error = Color(0xFFE07A7A),
-    onError = DarkroomBg
-)
-
 val SnaporaShapes = Shapes(
     small = RoundedCornerShape(12.dp),
     medium = RoundedCornerShape(18.dp),
@@ -70,14 +42,17 @@ val SnaporaShapes = Shapes(
     extraLarge = RoundedCornerShape(32.dp)
 )
 
+/**
+ * Permanent Light Mode theme for RetroGrade.
+ * Intentionally ignores Android system Dark Mode and dynamic color switching
+ * to preserve RetroGrade's signature warm cream, vintage charcoal, and terracotta palette.
+ */
 @Composable
 fun SnaporaTheme(
-    darkTheme: Boolean = false,
     content: @Composable () -> Unit
 ) {
-    val colorScheme = if (darkTheme) SnaporaDarkScheme else SnaporaLightScheme
     MaterialTheme(
-        colorScheme = colorScheme,
+        colorScheme = SnaporaLightColorScheme,
         typography = SnaporaTypography,
         shapes = SnaporaShapes,
         content = content

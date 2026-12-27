@@ -83,7 +83,7 @@ fun PreviewDynamicIslandCenterPunchHoleEjecting() {
                 metrics = metrics,
                 session = DynamicIslandSession(
                     stage = DynamicIslandStage.EJECTING,
-                    format = PhotoFormat.CLASSIC_POLAROID,
+                    format = PhotoFormat.SQUARE_INSTANT,
                     previewBitmap = bitmap,
                     developProgress = 0.25f
                 ),
@@ -128,7 +128,7 @@ fun PreviewDynamicIslandLeftCornerPunchHole() {
                 metrics = metrics,
                 session = DynamicIslandSession(
                     stage = DynamicIslandStage.EJECTING,
-                    format = PhotoFormat.CLASSIC_POLAROID,
+                    format = PhotoFormat.SQUARE_INSTANT,
                     previewBitmap = bitmap,
                     developProgress = 0.3f
                 ),
@@ -212,7 +212,7 @@ fun PreviewDynamicIslandNoCutoutCompleted() {
                 metrics = metrics,
                 session = DynamicIslandSession(
                     stage = DynamicIslandStage.COMPLETED,
-                    format = PhotoFormat.CLASSIC_POLAROID,
+                    format = PhotoFormat.SQUARE_INSTANT,
                     previewBitmap = bitmap,
                     caption = "Sunday golden hour",
                     developProgress = 1f
@@ -252,7 +252,7 @@ fun PreviewDynamicIslandInteractiveAnimation() {
         mutableStateOf(
             DynamicIslandSession(
                 stage = DynamicIslandStage.EXPANDED,
-                format = PhotoFormat.CLASSIC_POLAROID,
+                format = PhotoFormat.SQUARE_INSTANT,
                 previewBitmap = bitmap
             )
         )

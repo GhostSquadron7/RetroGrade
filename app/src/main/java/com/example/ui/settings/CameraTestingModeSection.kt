@@ -65,7 +65,8 @@ fun CameraTestingModeSection(
     settings: UserSettings,
     onToggleTestingMode: (Boolean) -> Unit,
     onSelectCameraId: (String) -> Unit,
-    onResetToNormalCamera: () -> Unit
+    onResetToNormalCamera: () -> Unit,
+    onToggleEmulatorLensDemo: (Boolean) -> Unit = {}
 ) {
     if (!BuildConfig.DEBUG) return
 
@@ -149,6 +150,44 @@ fun CameraTestingModeSection(
                         checked = settings.cameraTestingModeEnabled,
                         onCheckedChange = onToggleTestingMode
                     )
+                }
+
+                // Developer-only Emulator Lens Selector Demo toggle (never shown on physical phones or release builds)
+                if (isEmulator) {
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable { onToggleEmulatorLensDemo(!settings.emulatorLensDemoEnabled) }
+                            .padding(horizontal = 16.dp, vertical = 12.dp)
+                            .testTag("setting_emulator_lens_demo_toggle"),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Videocam,
+                            contentDescription = null,
+                            tint = MustardGold,
+                            modifier = Modifier.size(22.dp)
+                        )
+                        Spacer(modifier = Modifier.width(14.dp))
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "Simulated Lens Preview – Emulator Only",
+                                style = MaterialTheme.typography.titleMedium,
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                            Text(
+                                text = "Preview 0.5×–10× lens selector UI on emulator (disabled on real phones & release builds)",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Switch(
+                            checked = settings.emulatorLensDemoEnabled,
+                            onCheckedChange = onToggleEmulatorLensDemo
+                        )
+                    }
                 }
 
                 if (settings.cameraTestingModeEnabled) {

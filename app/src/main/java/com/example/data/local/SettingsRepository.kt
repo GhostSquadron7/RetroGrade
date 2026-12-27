@@ -6,11 +6,15 @@ import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.stringPreferencesKey
+import androidx.datastore.preferences.core.stringSetPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
+import com.example.camera.LensDisplayMode
 import com.example.data.model.PhotoFormat
 import com.example.performance.PerformanceProfileMode
+import com.example.preset.PresetRegistry
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.flow.firstOrNull
 import kotlinx.coroutines.flow.map
 import java.io.IOException
 
@@ -24,11 +28,15 @@ data class UserSettings(
     val autoSaveToDeviceGallery: Boolean = false,
     val showDateStamp: Boolean = true,
     val mirrorFrontCamera: Boolean = true,
-    val defaultFormat: PhotoFormat = PhotoFormat.CLASSIC_POLAROID,
-    val darkThemeEnabled: Boolean = false,
+    val defaultFormat: PhotoFormat = PhotoFormat.SQUARE_INSTANT,
     val performanceMode: PerformanceProfileMode = PerformanceProfileMode.AUTO,
     val cameraTestingModeEnabled: Boolean = false,
-    val selectedTestCameraId: String? = null
+    val selectedTestCameraId: String? = null,
+    val emulatorLensDemoEnabled: Boolean = true,
+    val selectedCameraPresetId: String = PresetRegistry.defaultCameraPreset.id,
+    val favoritePresetIds: Set<String> = emptySet(),
+    val recentPresetIds: List<String> = emptyList(),
+    val lensDisplayMode: LensDisplayMode = LensDisplayMode.MAGNIFICATION
 )
 
 class SettingsRepository(private val context: Context) {
@@ -42,10 +50,15 @@ class SettingsRepository(private val context: Context) {
         val SHOW_DATE_STAMP = booleanPreferencesKey("show_date_stamp")
         val MIRROR_FRONT_CAMERA = booleanPreferencesKey("mirror_front_camera")
         val DEFAULT_FORMAT = stringPreferencesKey("default_format")
-        val DARK_THEME = booleanPreferencesKey("dark_theme")
+        val LEGACY_DARK_THEME = booleanPreferencesKey("dark_theme")
         val PERFORMANCE_MODE = stringPreferencesKey("performance_mode")
         val CAMERA_TESTING_MODE = booleanPreferencesKey("camera_testing_mode")
         val SELECTED_TEST_CAMERA_ID = stringPreferencesKey("selected_test_camera_id")
+        val EMULATOR_LENS_DEMO = booleanPreferencesKey("emulator_lens_demo_enabled")
+        val SELECTED_CAMERA_PRESET_ID = stringPreferencesKey("selected_camera_preset_id")
+        val FAVORITE_PRESET_IDS = stringSetPreferencesKey("favorite_preset_ids")
+        val RECENT_PRESET_IDS = stringPreferencesKey("recent_preset_ids")
+        val LENS_DISPLAY_MODE = stringPreferencesKey("lens_display_mode")
     }
 
     val settingsFlow: Flow<UserSettings> = context.snaporaDataStore.data
@@ -54,6 +67,13 @@ class SettingsRepository(private val context: Context) {
             else throw e
         }
         .map { prefs ->
+            val recentsRaw = prefs[Keys.RECENT_PRESET_IDS].orEmpty()
+            val recents = if (recentsRaw.isBlank()) emptyList()
+            else recentsRaw.split(",").map { it.trim() }.filter { it.isNotEmpty() }
+            val lensMode = runCatching {
+                LensDisplayMode.valueOf(prefs[Keys.LENS_DISPLAY_MODE] ?: LensDisplayMode.MAGNIFICATION.name)
+            }.getOrDefault(LensDisplayMode.MAGNIFICATION)
+
             UserSettings(
                 hasCompletedOnboarding = prefs[Keys.ONBOARDING_DONE] ?: false,
                 soundEnabled = prefs[Keys.SOUND_ENABLED] ?: true,
@@ -63,10 +83,16 @@ class SettingsRepository(private val context: Context) {
                 showDateStamp = prefs[Keys.SHOW_DATE_STAMP] ?: true,
                 mirrorFrontCamera = prefs[Keys.MIRROR_FRONT_CAMERA] ?: true,
                 defaultFormat = PhotoFormat.fromName(prefs[Keys.DEFAULT_FORMAT]),
-                darkThemeEnabled = prefs[Keys.DARK_THEME] ?: false,
                 performanceMode = PerformanceProfileMode.fromName(prefs[Keys.PERFORMANCE_MODE]),
                 cameraTestingModeEnabled = prefs[Keys.CAMERA_TESTING_MODE] ?: false,
-                selectedTestCameraId = prefs[Keys.SELECTED_TEST_CAMERA_ID]?.takeIf { it.isNotBlank() }
+                selectedTestCameraId = prefs[Keys.SELECTED_TEST_CAMERA_ID]?.takeIf { it.isNotBlank() },
+                emulatorLensDemoEnabled = prefs[Keys.EMULATOR_LENS_DEMO] ?: true,
+                selectedCameraPresetId = prefs[Keys.SELECTED_CAMERA_PRESET_ID]
+                    ?.takeIf { it.isNotBlank() }
+                    ?: PresetRegistry.defaultCameraPreset.id,
+                favoritePresetIds = prefs[Keys.FAVORITE_PRESET_IDS] ?: emptySet(),
+                recentPresetIds = recents,
+                lensDisplayMode = lensMode
             )
         }
 
@@ -102,8 +128,32 @@ class SettingsRepository(private val context: Context) {
         context.snaporaDataStore.edit { it[Keys.DEFAULT_FORMAT] = format.name }
     }
 
-    suspend fun setDarkThemeEnabled(enabled: Boolean) {
-        context.snaporaDataStore.edit { it[Keys.DARK_THEME] = enabled }
+    /**
+     * Migrates legacy persisted preferences safely:
+     * - Replaces deprecated CLASSIC_POLAROID default format with SQUARE_INSTANT.
+     * - Clears any previously saved dark-mode preference since RetroGrade enforces permanent Light Mode.
+     */
+    suspend fun migrateLegacyPreferencesIfNeeded() {
+        val currentPrefs = context.snaporaDataStore.data
+            .catch { e -> if (e is IOException) emit(androidx.datastore.preferences.core.emptyPreferences()) else throw e }
+            .firstOrNull()
+            ?: return
+        val needsFormatMigration = currentPrefs[Keys.DEFAULT_FORMAT] == "CLASSIC_POLAROID"
+        val hasLegacyDarkTheme = currentPrefs.contains(Keys.LEGACY_DARK_THEME)
+        if (needsFormatMigration || hasLegacyDarkTheme) {
+            context.snaporaDataStore.edit { prefs ->
+                if (prefs[Keys.DEFAULT_FORMAT] == "CLASSIC_POLAROID") {
+                    prefs[Keys.DEFAULT_FORMAT] = PhotoFormat.SQUARE_INSTANT.name
+                }
+                if (prefs.contains(Keys.LEGACY_DARK_THEME)) {
+                    prefs.remove(Keys.LEGACY_DARK_THEME)
+                }
+            }
+        }
+    }
+
+    suspend fun migrateLegacyDefaultFormatIfNeeded() {
+        migrateLegacyPreferencesIfNeeded()
     }
 
     suspend fun setPerformanceMode(mode: PerformanceProfileMode) {
@@ -127,5 +177,49 @@ class SettingsRepository(private val context: Context) {
                 it[Keys.SELECTED_TEST_CAMERA_ID] = cameraId
             }
         }
+    }
+
+    suspend fun setEmulatorLensDemoEnabled(enabled: Boolean) {
+        context.snaporaDataStore.edit { it[Keys.EMULATOR_LENS_DEMO] = enabled }
+    }
+
+    suspend fun setSelectedCameraPresetId(presetId: String) {
+        context.snaporaDataStore.edit { prefs ->
+            prefs[Keys.SELECTED_CAMERA_PRESET_ID] = presetId
+            val currentRecents = prefs[Keys.RECENT_PRESET_IDS]
+                .orEmpty()
+                .split(",")
+                .map { it.trim() }
+                .filter { it.isNotEmpty() && it != presetId }
+            val updated = (listOf(presetId) + currentRecents).take(12)
+            prefs[Keys.RECENT_PRESET_IDS] = updated.joinToString(",")
+        }
+    }
+
+    suspend fun recordRecentPreset(presetId: String) {
+        context.snaporaDataStore.edit { prefs ->
+            val currentRecents = prefs[Keys.RECENT_PRESET_IDS]
+                .orEmpty()
+                .split(",")
+                .map { it.trim() }
+                .filter { it.isNotEmpty() && it != presetId }
+            val updated = (listOf(presetId) + currentRecents).take(12)
+            prefs[Keys.RECENT_PRESET_IDS] = updated.joinToString(",")
+        }
+    }
+
+    suspend fun toggleFavoritePreset(presetId: String) {
+        context.snaporaDataStore.edit { prefs ->
+            val current = prefs[Keys.FAVORITE_PRESET_IDS] ?: emptySet()
+            prefs[Keys.FAVORITE_PRESET_IDS] = if (presetId in current) {
+                current - presetId
+            } else {
+                current + presetId
+            }
+        }
+    }
+
+    suspend fun setLensDisplayMode(mode: LensDisplayMode) {
+        context.snaporaDataStore.edit { it[Keys.LENS_DISPLAY_MODE] = mode.name }
     }
 }

@@ -1,5 +1,5 @@
 {
-  "name": "Snapora",
+  "name": "RetroGrade",
   "description": "Free vintage instant Polaroid camera for Android with live CameraX capture, shake-to-develop animation, full offline vintage photo editor, and private on-device gallery.",
   "requestFramePermissions": [],
   "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]

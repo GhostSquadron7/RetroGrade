@@ -1,4 +1,4 @@
-name: Android CI Build (SNAPORA)
+name: Android CI Build (RetroGrade)
 
 on:
   push:
@@ -12,7 +12,7 @@ permissions:
 
 jobs:
   build-and-test:
-    name: Compile, Lint, Test & Build SNAPORA.apk
+    name: Compile, Lint, Test & Build RetroGrade.apk
     runs-on: ubuntu-latest
 
     steps:
@@ -60,7 +60,7 @@ jobs:
         if: failure()
         uses: actions/upload-artifact@v4
         with:
-          name: snapora-lint-report
+          name: retrograde-lint-report
           path: app/build/reports/lint-results-debug.*
           if-no-files-found: ignore
           retention-days: 7
@@ -72,7 +72,7 @@ jobs:
         if: failure()
         uses: actions/upload-artifact@v4
         with:
-          name: snapora-test-report
+          name: retrograde-test-report
           path: app/build/reports/tests/testDebugUnitTest/
           if-no-files-found: ignore
           retention-days: 7
@@ -80,7 +80,7 @@ jobs:
       - name: Build Debug Testing APK
         run: ./gradlew :app:assembleDebug --stacktrace --console=plain
 
-      - name: Package and verify SNAPORA.apk
+      - name: Package and verify RetroGrade.apk
         run: |
           set -euo pipefail
           SRC_APK="app/build/outputs/apk/debug/app-debug.apk"
@@ -89,19 +89,19 @@ jobs:
             exit 1
           fi
           mkdir -p dist
-          cp "$SRC_APK" dist/SNAPORA.apk
-          if [ ! -s dist/SNAPORA.apk ]; then
-            echo "::error::Failed to copy SNAPORA.apk to dist/"
+          cp "$SRC_APK" dist/RetroGrade.apk
+          if [ ! -s dist/RetroGrade.apk ]; then
+            echo "::error::Failed to copy RetroGrade.apk to dist/"
             exit 1
           fi
-          ls -lh dist/SNAPORA.apk
-          sha256sum dist/SNAPORA.apk
+          ls -lh dist/RetroGrade.apk
+          sha256sum dist/RetroGrade.apk
 
-      - name: Upload SNAPORA.apk testing artifact
+      - name: Upload RetroGrade.apk testing artifact
         uses: actions/upload-artifact@v4
         with:
-          name: SNAPORA-apk
-          path: dist/SNAPORA.apk
+          name: RetroGrade-apk
+          path: dist/RetroGrade.apk
           if-no-files-found: error
           retention-days: 30
 
@@ -118,8 +118,8 @@ jobs:
             trap 'rm -f my-upload-key.jks' EXIT
             KEYSTORE_PATH="$PWD/my-upload-key.jks" ./gradlew :app:assembleRelease :app:bundleRelease --stacktrace --console=plain
             mkdir -p dist/production
-            cp app/build/outputs/apk/release/app-release.apk dist/production/SNAPORA.apk
-            cp app/build/outputs/bundle/release/app-release.aab dist/production/SNAPORA.aab
+            cp app/build/outputs/apk/release/app-release.apk dist/production/RetroGrade.apk
+            cp app/build/outputs/bundle/release/app-release.aab dist/production/RetroGrade.aab
             ls -lh dist/production/
           else
             echo "Production signing secrets (KEYSTORE_BASE64, STORE_PASSWORD, KEY_PASSWORD) are not configured; skipping production bundle build."
@@ -129,7 +129,7 @@ jobs:
         if: github.event_name != 'pull_request'
         uses: actions/upload-artifact@v4
         with:
-          name: SNAPORA-production-signed
+          name: RetroGrade-production-signed
           path: dist/production/
           if-no-files-found: ignore
           retention-days: 30

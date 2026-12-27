@@ -10,7 +10,7 @@ SNAPORA processes all camera photos and edits **100% locally on your device** an
 
 ## Direct APK Download
 
-- **Latest Android APK (direct download):** [https://github.com/GhostSquadron7/Snapora/releases/latest/download/SNAPORA.apk](https://github.com/GhostSquadron7/Snapora/releases/latest/download/SNAPORA.apk)
+- **Latest Android APK (direct download):** [https://github.com/GhostSquadron7/SNAPORA/releases/download/v1.1.0/RetroGrade.apk](https://github.com/GhostSquadron7/SNAPORA/releases/download/v1.1.0/RetroGrade.apk)
 - **Source Code Repository:** [https://github.com/GhostSquadron7/Snapora](https://github.com/GhostSquadron7/Snapora)
 - **All Versions & Release History:** [https://github.com/GhostSquadron7/Snapora/releases](https://github.com/GhostSquadron7/Snapora/releases)
 

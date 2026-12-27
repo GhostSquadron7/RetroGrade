@@ -57,7 +57,7 @@ import com.example.ui.theme.MustardGold
 import com.example.ui.theme.TerracottaCoral
 
 /**
- * Development-only Camera Testing Mode panel for testing SNAPORA with a laptop webcam
+ * Development-only Camera Testing Mode panel for testing RetroGrade with a laptop webcam
  * passed through the Android Emulator. Strictly omitted in non-debug release builds.
  */
 @Composable

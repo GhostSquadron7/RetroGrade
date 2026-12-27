@@ -1,10 +1,10 @@
-# SNAPORA — Free Instant Polaroid Camera for Android
+# RetroGrade — Free Instant Polaroid Camera for Android
 
 > **Every moment deserves a print.**
 
-**SNAPORA** is a native Android instant Polaroid camera and analog photo studio built with **Kotlin**, **Jetpack Compose**, **Material 3**, **CameraX**, **Camera2Interop**, **Room**, and **DataStore**.
+**RetroGrade** is a native Android instant Polaroid camera and analog photo studio built with **Kotlin**, **Jetpack Compose**, **Material 3**, **CameraX**, **Camera2Interop**, **Room**, and **DataStore**.
 
-SNAPORA processes all camera photos and edits **100% locally on your device** and does not require a paid subscription, cloud account, or internet connection.
+RetroGrade processes all camera photos and edits **100% locally on your device** and does not require a paid subscription, cloud account, or internet connection.
 
 ---
 
@@ -34,7 +34,7 @@ SNAPORA processes all camera photos and edits **100% locally on your device** an
 - **Dynamic Island Polaroid Ejection & Development:** Dynamically measures the device display cutout, smoothly expands a black pill overlay, and physically ejects each captured photo from the capsule. Photos gradually develop over ~4 seconds—**shake your phone** (hardware accelerometer) to reveal prints faster, tap **Skip**, and add handwritten border captions.
 - **Five Instant Print Formats:** Classic Polaroid, Mini Polaroid, Square Instant, Vertical Photo Strip (3-frame triptych), and Standard Photograph.
 - **Complete Offline Photo Studio:** 12+ vintage film filters (Polaroid 600, Kodachrome, Warm Portra, Faded 1978, Retro Pop, Mint 400, Silver B&W, Cream Mono, Heirloom Sepia, Golden Hour, Pastel Haze), brightness/contrast/saturation/exposure/temperature/grain/vignette sliders, 8 Polaroid frame colorways, retro date stamp, crop & rotate, draggable stickers, draggable text labels, freehand brush drawing, and Undo/Redo.
-- **Paginated Local Gallery (Print Box):** Room-backed indexed pagination, newest/oldest sorting, favorites filter, pinch-to-zoom full-screen viewer, non-destructive re-editing, Android Share Sheet, and full-resolution export to `Pictures/Snapora` via MediaStore.
+- **Paginated Local Gallery (Print Box):** Room-backed indexed pagination, newest/oldest sorting, favorites filter, pinch-to-zoom full-screen viewer, non-destructive re-editing, Android Share Sheet, and full-resolution export to `Pictures/RetroGrade` via MediaStore.
 - **Adaptive Performance Profiles:** Auto-detects device RAM (3GB–8GB+) with `Auto`, `Balanced`, `Performance`, and `Low Memory` modes in Settings while always preserving full-resolution (`2400px`, JPEG 96) final prints.
 - **Emulator Webcam Testing Mode (Debug Builds Only):** Inspects and switches dynamic Camera2/CameraX virtual and external webcam inputs on Android Emulator without exposing developer controls in production builds.
 
@@ -51,10 +51,10 @@ SNAPORA processes all camera photos and edits **100% locally on your device** an
 
 ## Installation Instructions (Android Phone)
 
-1. Open the [direct download link](https://github.com/GhostSquadron7/Snapora/releases/latest/download/SNAPORA.apk) in your phone's browser.
-2. Once `SNAPORA.apk` finishes downloading, tap it in your notifications or **Files** app.
+1. Open the [direct download link](https://github.com/GhostSquadron7/SNAPORA/releases/latest/download/RetroGrade.apk) in your phone's browser.
+2. Once `RetroGrade.apk` finishes downloading, tap it in your notifications or **Files** app.
 3. If Android prompts you, enable **Install unknown apps** for your browser or Files app.
-4. Tap **Install**, launch **Snapora**, and grant **Camera** permission to start shooting instant prints.
+4. Tap **Install**, launch **RetroGrade**, and grant **Camera** permission to start shooting instant prints.
 
 > **Testing Build Notice:** Early releases built without production keystore secrets are clearly marked as **Testing Builds (Debug-Signed)**. When switching later from a debug-signed testing APK to a production-signed release APK, uninstall the testing build first so Android accepts the new signing certificate.
 
@@ -72,7 +72,7 @@ SNAPORA processes all camera photos and edits **100% locally on your device** an
 
 ### Continuous Integration (`.github/workflows/android-build.yml`)
 - Runs automatically on every push or pull request to `main`/`master` and supports manual runs via **Actions → Run workflow**.
-- Compiles Kotlin, runs Android Lint (`:app:lintDebug`), executes all JVM/Robolectric unit tests (`:app:testDebugUnitTest`), builds the debug testing APK, renames it to **`SNAPORA.apk`**, and uploads it as a downloadable artifact.
+- Compiles Kotlin, runs Android Lint (`:app:lintDebug`), executes all JVM/Robolectric unit tests (`:app:testDebugUnitTest`), builds the debug testing APK, renames it to **`RetroGrade.apk`**, and uploads it as a downloadable artifact.
 
 ### Automatic GitHub Releases (`.github/workflows/android-release.yml`)
 Whenever you publish a version tag starting with `v` (for example `v0.1.0`):
@@ -85,8 +85,8 @@ git push origin v0.1.0
 GitHub Actions automatically:
 1. Runs Lint and all unit tests.
 2. Builds the APK (signed production APK + Play Store AAB if signing secrets are configured, or debug-signed testing APK otherwise).
-3. Verifies `SNAPORA.apk` exists and generates its SHA-256 checksum.
-4. Publishes a **normal GitHub Release** (not a prerelease) with version info, installation instructions, and **`SNAPORA.apk`** attached so `.../releases/latest/download/SNAPORA.apk` always points to the newest release while keeping older releases archived.
+3. Verifies `RetroGrade.apk` exists and generates its SHA-256 checksum.
+4. Publishes a **normal GitHub Release** (not a prerelease) with version info, installation instructions, and **`RetroGrade.apk`** attached so `.../releases/latest/download/RetroGrade.apk` always points to the newest release while keeping older releases archived.
 
 ### Preparing Signed Production APKs & Play Store AABs
 Never commit a keystore or password to Git. Instead, add these repository secrets under **Settings → Secrets and variables → Actions**:
@@ -97,7 +97,7 @@ Never commit a keystore or password to Git. Instead, add these repository secret
 | `STORE_PASSWORD` | Keystore password |
 | `KEY_PASSWORD` | Key password for the `upload` alias |
 
-Once configured, both CI and Release workflows automatically generate a signed production `SNAPORA.apk` and Play Store `SNAPORA.aab`.
+Once configured, both CI and Release workflows automatically generate a signed production `RetroGrade.apk` and Play Store `RetroGrade.aab`.
 
 ---
 
@@ -135,7 +135,7 @@ Found an issue or device-specific camera quirk? Open an issue at [https://github
 
 Please include:
 1. Device model and Android version (e.g., Pixel 8, Android 15).
-2. SNAPORA version tag (e.g., `v0.1.0`).
+2. RetroGrade version tag (e.g., `v0.1.0`).
 3. Steps to reproduce and whether it happened on front, rear, or emulator webcam.
 
 ---

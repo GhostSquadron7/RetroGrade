@@ -66,5 +66,64 @@
     <string name="camera_diagnostics_title">Camera Hardware Info</string>
     <string name="camera_diagnostics_export">Export Diagnostic Report</string>
     <string name="camera_diagnostics_rescan">Rescan camera hardware</string>
+    <string name="setting_zoom_mode_title">Zoom Mode</string>
     <string name="cd_back">Navigate back</string>
+
+    <!-- Dual Strip & Triple Shot Photo Booth -->
+    <string name="strip_mode_single_shot">Single Shot</string>
+    <string name="strip_mode_triple_shot">Triple Shot</string>
+    <string name="strip_retake_last">Retake</string>
+    <string name="strip_restart">Restart</string>
+    <string name="strip_cancel">Cancel</string>
+    <string name="strip_discard_title">Discard unfinished strip?</string>
+    <string name="strip_discard_desc">You have captured %1$d of 3 photos in your Triple Shot strip. Continuing will remove these unfinished shots.</string>
+    <string name="strip_discard_confirm">Discard Strip</string>
+    <string name="strip_discard_keep">Keep Shooting</string>
+    <string name="editor_strip_all_panels">All Strip</string>
+    <string name="editor_strip_replace_panel">Replace</string>
+    <string name="editor_strip_move_up_cd">Move panel up</string>
+    <string name="editor_strip_move_down_cd">Move panel down</string>
+
+    <!-- Standard Mode Aspect Ratio Selector -->
+    <string name="standard_ratio_selector_label">Aspect Ratio</string>
+    <string name="standard_ratio_3_4">3:4</string>
+    <string name="standard_ratio_9_16">9:16</string>
+    <string name="standard_ratio_2_3">2:3</string>
+    <string name="standard_ratio_1_1">1:1</string>
+    <string name="standard_ratio_original">Original</string>
+    <string name="standard_save_photo">Save Photo</string>
+    <string name="standard_photo_saved_banner">Standard photo saved to Print Box</string>
+
+    <!-- Print Frame Customization & Optional RetroGrade Signature -->
+    <string name="editor_apply">Apply</string>
+    <string name="editor_frame_customize">Customize</string>
+    <string name="editor_frame_border_color">Border Colour</string>
+    <string name="editor_frame_custom_color">Custom Border Colour</string>
+    <string name="editor_frame_thickness">Border Thickness</string>
+    <string name="editor_frame_corner_radius">Corner Radius</string>
+    <string name="editor_frame_paper_texture">Paper Texture</string>
+    <string name="editor_frame_memory_area">Bottom Memory Area</string>
+    <string name="editor_frame_memory_caption_label">Handwritten Memory</string>
+    <string name="editor_frame_restore_original_white">Restore Original White</string>
+    <string name="editor_retro_date_stamp">Retro Date Stamp</string>
+    <string name="editor_standard_add_border_title">Add Print Frame Border</string>
+    <string name="editor_standard_borderless_desc">Standard photos stay borderless by default</string>
+    <string name="editor_standard_border_active_desc">Custom print border applied without cropping</string>
+    <string name="editor_standard_borderless_hint">Borderless Standard — tap any frame below to add a print border</string>
+    <string name="editor_standard_enable_border_button">Add Frame Border to Standard Photo</string>
+    <string name="editor_signature_off_note">Optional authentic mark — off by default</string>
+    <string name="editor_signature_active_note">Placed cleanly inside print border with adaptive contrast</string>
+    <string name="editor_signature_strip_active_note">Appears once in the bottom border of the 3-photo strip</string>
+    <string name="editor_signature_borderless_active_note">Subtle corner mark on borderless photo</string>
+    <string name="editor_signature_add_border_hint">Prefer inside a print border? Add Frame Border</string>
+    <string name="editor_signature_position">Position</string>
+    <string name="editor_signature_size">Size</string>
+    <string name="editor_signature_opacity">Opacity</string>
+    <string name="editor_signature_reset">Reset Signature</string>
+
+    <!-- Settings Developer Credit -->
+    <string name="settings_developer_signature_prefix">"Made with "</string>
+    <string name="settings_developer_signature_heart">❤️</string>
+    <string name="settings_developer_signature_middle">" by "</string>
+    <string name="settings_developer_signature_author">Soumyadeep</string>
 </resources>

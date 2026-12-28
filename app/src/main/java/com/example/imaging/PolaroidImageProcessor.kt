@@ -26,6 +26,7 @@ import com.example.data.model.CropPreset
 import com.example.data.model.FilmFilter
 import com.example.data.model.PhotoEditState
 import com.example.data.model.PhotoFormat
+import com.example.frame.PrintFrameRenderer
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.File
@@ -45,6 +46,8 @@ import kotlin.random.Random
  * retro date stamps, and multi-format Polaroid printing.
  */
 class PolaroidImageProcessor(private val context: Context) {
+
+    val frameRenderer: PrintFrameRenderer by lazy { PrintFrameRenderer(context) }
 
     private val handwritingTypeface: Typeface by lazy {
         ResourcesCompat.getFont(context, R.font.caveat) ?: Typeface.SERIF
@@ -168,8 +171,20 @@ class PolaroidImageProcessor(private val context: Context) {
         var cropped: Bitmap? = null
         val outBitmap: Bitmap
         try {
-            val targetRatio = editState.cropPreset.ratio ?: editState.format.imageAspectRatio
-            cropped = centerCropToAspectRatio(rotated, targetRatio)
+            val frameConfig = editState.format.frameConfig
+            val targetRatio: Float? = editState.cropPreset.ratio ?: run {
+                val effectiveIsLandscape = editState.capturedInLandscape ?: (rotated.width > rotated.height)
+                frameConfig.resolveCaptureCropAspectRatio(
+                    standardAspectRatio = editState.standardAspectRatio,
+                    isLandscape = effectiveIsLandscape
+                )
+            }
+            cropped = if (targetRatio != null) {
+                centerCropToAspectRatio(rotated, targetRatio)
+            } else {
+                // Standard Original mode preserves the full native sensor image area without forced cropping.
+                rotated
+            }
             if (rotated !== source && rotated !== cropped && !rotated.isRecycled) {
                 rotated.recycle()
             }
@@ -216,8 +231,9 @@ class PolaroidImageProcessor(private val context: Context) {
     }
 
     /**
-     * Renders the complete export-ready print including Polaroid paper border,
-     * vertical 3-panel photo strip if selected, recessed photo shadow, and handwritten caption.
+     * Renders the complete export-ready print via the shared [PrintFrameRenderer] including
+     * vintage/modern paper frames, textures, decorative borders, 3-panel strips, handwritten
+     * captions, and the optional RetroGrade Signature watermark.
      */
     suspend fun renderFinalPrint(
         source: Bitmap,
@@ -225,89 +241,28 @@ class PolaroidImageProcessor(private val context: Context) {
         timestampMs: Long = System.currentTimeMillis()
     ): Bitmap = withContext(Dispatchers.Default) {
         val format = editState.format
+        val frameConfig = format.frameConfig
+        val hasOptionalStandardFrame = format == PhotoFormat.STANDARD_PHOTO &&
+            editState.frameCustomization.addFrameToStandard
+        val needsFrameOrWatermark = frameConfig.borderSpec.hasPaperBorder ||
+            hasOptionalStandardFrame ||
+            editState.signatureWatermark.enabled
 
-        if (format == PhotoFormat.STANDARD_PHOTO) {
+        if (!needsFrameOrWatermark) {
             return@withContext renderEditedPhotoWindow(source, editState, timestampMs, includeOverlays = true)
         }
 
         val innerPhoto = renderEditedPhotoWindow(source, editState, timestampMs, includeOverlays = true)
-        val style = editState.frameStyle
 
         return@withContext try {
             if (format.isStrip) {
-                renderVerticalPhotoStrip(innerPhoto, editState)
+                renderVerticalPhotoStrip(innerPhoto, editState, timestampMs)
             } else {
-                val photoW = innerPhoto.width
-                val photoH = innerPhoto.height
-                val sideBorder = (photoW * format.sideBorderFraction).roundToInt().coerceAtLeast(16)
-                val topBorder = (photoW * format.topBorderFraction).roundToInt().coerceAtLeast(16)
-                val bottomBorder = (photoW * format.bottomBorderFraction).roundToInt().coerceAtLeast(48)
-
-                val totalW = photoW + sideBorder * 2
-                val totalH = topBorder + photoH + bottomBorder
-
-                val framed = createBitmap(totalW, totalH)
-                val canvas = Canvas(framed)
-
-                // Paper fill
-                canvas.drawColor(style.paperColorArgb)
-
-                // Subtle aged paper texture if requested
-                if (style.hasPaperGrain) {
-                    drawFilmGrain(canvas, totalW, totalH, 0.16f)
-                }
-
-                // Subtle outer border hairline
-                val borderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                    color = style.borderStrokeArgb
-                    this.style = Paint.Style.STROKE
-                    strokeWidth = max(2f, totalW * 0.003f)
-                }
-                canvas.drawRect(0f, 0f, totalW.toFloat(), totalH.toFloat(), borderPaint)
-
-                // Recessed inner frame shadow behind photo
-                val photoRect = RectF(
-                    sideBorder.toFloat(),
-                    topBorder.toFloat(),
-                    (sideBorder + photoW).toFloat(),
-                    (topBorder + photoH).toFloat()
+                frameRenderer.composeSinglePrint(
+                    innerPhoto = innerPhoto,
+                    editState = editState,
+                    timestampMs = timestampMs
                 )
-                val shadowPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                    color = Color.argb(40, 20, 16, 12)
-                }
-                canvas.drawRect(
-                    photoRect.left - 2f,
-                    photoRect.top - 2f,
-                    photoRect.right + 2f,
-                    photoRect.bottom + 2f,
-                    shadowPaint
-                )
-
-                // Draw the processed photo
-                canvas.drawBitmap(innerPhoto, photoRect.left, photoRect.top, null)
-
-                // Subtle inner recessed lip at top edge of photo
-                val innerShadowPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                    color = Color.argb(38, 0, 0, 0)
-                    this.style = Paint.Style.STROKE
-                    strokeWidth = max(2f, photoW * 0.004f)
-                }
-                canvas.drawRect(photoRect, innerShadowPaint)
-
-                // Handwritten caption in the bottom Polaroid chin
-                if (format.supportsCaption && editState.caption.isNotBlank()) {
-                    drawCaption(
-                        canvas = canvas,
-                        caption = editState.caption.trim(),
-                        inkColorArgb = style.inkColorArgb,
-                        areaLeft = sideBorder.toFloat(),
-                        areaTop = photoRect.bottom,
-                        areaWidth = photoW.toFloat(),
-                        areaHeight = bottomBorder.toFloat()
-                    )
-                }
-
-                framed
             }
         } finally {
             if (!innerPhoto.isRecycled) {
@@ -318,9 +273,9 @@ class PolaroidImageProcessor(private val context: Context) {
 
     private fun renderVerticalPhotoStrip(
         innerPhoto: Bitmap,
-        editState: PhotoEditState
+        editState: PhotoEditState,
+        timestampMs: Long
     ): Bitmap {
-        val style = editState.frameStyle
         val croppedForStrip = centerCropToAspectRatio(innerPhoto, 1.25f)
         val frameW = croppedForStrip.width.coerceAtMost(1080)
         val frameH = (frameW / 1.25f).roundToInt().coerceAtLeast(1)
@@ -332,26 +287,10 @@ class PolaroidImageProcessor(private val context: Context) {
             }
         }
 
-        val sidePad = (frameW * 0.09f).roundToInt().coerceAtLeast(18)
-        val topPad = (frameW * 0.08f).roundToInt().coerceAtLeast(18)
-        val gap = (frameW * 0.045f).roundToInt().coerceAtLeast(12)
-        val bottomPad = (frameW * 0.24f).roundToInt().coerceAtLeast(64)
-
-        val totalW = frameW + sidePad * 2
-        val totalH = topPad + frameH * 3 + gap * 2 + bottomPad
-
-        val strip = createBitmap(totalW, totalH)
-        try {
-            val canvas = Canvas(strip)
-            canvas.drawColor(style.paperColorArgb)
-
-            if (style.hasPaperGrain) {
-                drawFilmGrain(canvas, totalW, totalH, 0.14f)
-            }
-
-            // Subtle exposure variations across the 3 photobooth frames for authentic analog charm
-            val panelMatrices = listOf(
-                ColorMatrix(), // Frame 1: exact edited look
+        // Subtle exposure variations across the 3 photobooth frames for authentic analog charm
+        val panelFilters = listOf<android.graphics.ColorFilter?>(
+            null,
+            ColorMatrixColorFilter(
                 ColorMatrix(
                     floatArrayOf(
                         1.05f, 0.02f, 0f, 0f, 6f,
@@ -359,7 +298,9 @@ class PolaroidImageProcessor(private val context: Context) {
                         0f, 0f, 0.96f, 0f, 2f,
                         0f, 0f, 0f, 1f, 0f
                     )
-                ),
+                )
+            ),
+            ColorMatrixColorFilter(
                 ColorMatrix(
                     floatArrayOf(
                         0.96f, 0.03f, 0.02f, 0f, 10f,
@@ -369,47 +310,103 @@ class PolaroidImageProcessor(private val context: Context) {
                     )
                 )
             )
+        )
 
-            val borderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                color = Color.argb(38, 0, 0, 0)
-                this.style = Paint.Style.STROKE
-                strokeWidth = max(2f, frameW * 0.004f)
-            }
-
-            for (index in 0 until 3) {
-                val top = (topPad + index * (frameH + gap)).toFloat()
-                val paint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG).apply {
-                    colorFilter = ColorMatrixColorFilter(panelMatrices[index])
-                }
-                canvas.drawBitmap(scaledBase, sidePad.toFloat(), top, paint)
-                canvas.drawRect(
-                    sidePad.toFloat(),
-                    top,
-                    (sidePad + frameW).toFloat(),
-                    top + frameH,
-                    borderPaint
-                )
-            }
+        return try {
+            frameRenderer.composeVerticalStrip(
+                panels = listOf(scaledBase, scaledBase, scaledBase),
+                panelColorFilters = panelFilters,
+                editState = editState,
+                timestampMs = timestampMs
+            )
         } finally {
             if (scaledBase !== innerPhoto && !scaledBase.isRecycled) {
                 scaledBase.recycle()
             }
         }
-        val canvas = Canvas(strip)
+    }
 
-        // Bottom caption or RetroGrade photobooth mark
-        val captionText = editState.caption.trim().ifEmpty { "RetroGrade" }
-        drawCaption(
-            canvas = canvas,
-            caption = captionText,
-            inkColorArgb = style.inkColorArgb,
-            areaLeft = sidePad.toFloat(),
-            areaTop = (topPad + frameH * 3 + gap * 2).toFloat(),
-            areaWidth = frameW.toFloat(),
-            areaHeight = bottomPad.toFloat()
-        )
+    /**
+     * Renders a complete Triple Shot vertical photo strip from 3 independent raw source photographs
+     * (Top = Shot 1, Middle = Shot 2, Bottom = Shot 3).
+     *
+     * Guarantees:
+     * - Identical external strip dimensions, margins, gap spacing, border aesthetic, paper grain,
+     *   handwritten caption chin, and single RetroGrade signature as Single Shot [renderVerticalPhotoStrip].
+     * - Each panel is graded ONCE from its own raw source bitmap using its own independent preset
+     *   and intensity (zero double-application of film presets).
+     */
+    suspend fun renderTripleShotVerticalStrip(
+        panelSources: List<Bitmap>,
+        editState: PhotoEditState,
+        panelTimestampsMs: List<Long> = emptyList()
+    ): Bitmap = withContext(Dispatchers.Default) {
+        require(panelSources.size == 3) { "Triple Shot vertical strip requires exactly 3 source images." }
+        val defaultTimestamp = System.currentTimeMillis()
 
-        return strip
+        // 1. Independently grade each raw panel once with its own preset + strip adjustments
+        val gradedPanels = ArrayList<Bitmap>(3)
+        val scaledPanels = ArrayList<Bitmap>(3)
+        try {
+            for (index in 0 until 3) {
+                val panelEditState = editState.editStateForStripPanel(index)
+                val panelTs = panelTimestampsMs.getOrNull(index)
+                    ?: editState.stripPanels.getOrNull(index)?.capturedAtMs
+                    ?: defaultTimestamp
+                val graded = renderEditedPhotoWindow(
+                    source = panelSources[index],
+                    editState = panelEditState,
+                    timestampMs = panelTs,
+                    includeOverlays = (index == 0)
+                )
+                gradedPanels.add(graded)
+            }
+
+            // 2. Compute identical strip geometry as Single Shot (based on 1.25f center-cropped panel width <= 1080)
+            val croppedPanels = ArrayList<Bitmap>(3)
+            try {
+                for (graded in gradedPanels) {
+                    croppedPanels.add(centerCropToAspectRatio(graded, 1.25f))
+                }
+                val referenceWidth = croppedPanels.first().width.coerceAtMost(1080).coerceAtLeast(1)
+                val frameW = referenceWidth
+                val frameH = (frameW / 1.25f).roundToInt().coerceAtLeast(1)
+
+                for (cropped in croppedPanels) {
+                    val scaled = if (cropped.width == frameW && cropped.height == frameH) {
+                        cropped.copy(Bitmap.Config.ARGB_8888, false) ?: cropped.scale(frameW, frameH)
+                    } else {
+                        cropped.scale(frameW, frameH)
+                    }
+                    scaledPanels.add(scaled)
+                }
+            } finally {
+                for (i in croppedPanels.indices) {
+                    val c = croppedPanels[i]
+                    if (c !== gradedPanels.getOrNull(i) && !c.isRecycled) {
+                        c.recycle()
+                    }
+                }
+            }
+
+            val stripTs = panelTimestampsMs.firstOrNull()
+                ?: editState.stripPanels.firstOrNull()?.capturedAtMs
+                ?: defaultTimestamp
+
+            frameRenderer.composeVerticalStrip(
+                panels = scaledPanels,
+                panelColorFilters = listOf(null, null, null),
+                editState = editState,
+                timestampMs = stripTs
+            )
+        } finally {
+            for (bmp in scaledPanels) {
+                if (!bmp.isRecycled) bmp.recycle()
+            }
+            for (bmp in gradedPanels) {
+                if (!bmp.isRecycled) bmp.recycle()
+            }
+        }
     }
 
     fun buildCombinedColorMatrix(state: PhotoEditState): ColorMatrix {
@@ -508,6 +505,7 @@ class PolaroidImageProcessor(private val context: Context) {
         synchronized(grainLock) {
             cachedGrainShader = null
         }
+        frameRenderer.trimCaches()
     }
 
     private fun drawFilmGrain(canvas: Canvas, width: Int, height: Int, intensity: Float) {
@@ -715,89 +713,23 @@ class PolaroidImageProcessor(private val context: Context) {
 
     /**
      * Applies any of the 8 standard EXIF orientation transforms (rotations AND horizontal/vertical
-     * mirrors used by CameraX front-camera `isReversedHorizontal` metadata).
+     * mirrors used by Camera2/CameraX front-camera mirroring metadata) via [ImageOrientationNormalizer].
      */
     fun applyExifOrientation(
         source: Bitmap,
         orientation: Int,
         recycleSource: Boolean = true
-    ): Bitmap {
-        val w = source.width
-        val h = source.height
-        val matrix = Matrix()
-        val outW: Int
-        val outH: Int
-        when (orientation) {
-            ExifInterface.ORIENTATION_FLIP_HORIZONTAL -> {
-                outW = w
-                outH = h
-                matrix.setScale(-1f, 1f)
-                matrix.postTranslate(w.toFloat(), 0f)
-            }
-            ExifInterface.ORIENTATION_ROTATE_180 -> {
-                outW = w
-                outH = h
-                matrix.setRotate(180f)
-                matrix.postTranslate(w.toFloat(), h.toFloat())
-            }
-            ExifInterface.ORIENTATION_FLIP_VERTICAL -> {
-                outW = w
-                outH = h
-                matrix.setScale(1f, -1f)
-                matrix.postTranslate(0f, h.toFloat())
-            }
-            ExifInterface.ORIENTATION_TRANSPOSE -> {
-                outW = h
-                outH = w
-                matrix.setRotate(90f)
-                matrix.postScale(-1f, 1f)
-            }
-            ExifInterface.ORIENTATION_ROTATE_90 -> {
-                outW = h
-                outH = w
-                matrix.setRotate(90f)
-                matrix.postTranslate(h.toFloat(), 0f)
-            }
-            ExifInterface.ORIENTATION_TRANSVERSE -> {
-                outW = h
-                outH = w
-                matrix.setRotate(270f)
-                matrix.postScale(-1f, 1f)
-                matrix.postTranslate(h.toFloat(), w.toFloat())
-            }
-            ExifInterface.ORIENTATION_ROTATE_270 -> {
-                outW = h
-                outH = w
-                matrix.setRotate(270f)
-                matrix.postTranslate(0f, w.toFloat())
-            }
-            else -> return source
-        }
-        val config = source.config ?: Bitmap.Config.ARGB_8888
-        val transformed = createBitmap(outW, outH, config)
-        val canvas = Canvas(transformed)
-        val paint = Paint(Paint.FILTER_BITMAP_FLAG)
-        canvas.drawBitmap(source, matrix, paint)
-        if (recycleSource && transformed !== source && !source.isRecycled) {
-            source.recycle()
-        }
-        return transformed
-    }
+    ): Bitmap = ImageOrientationNormalizer.applyExifOrientation(
+        source = source,
+        exifOrientation = orientation,
+        recycleSource = recycleSource
+    )
 
-    private fun readExifOrientation(path: String): Int {
-        return try {
-            readExifOrientationFromInterface(ExifInterface(path))
-        } catch (_: Exception) {
-            ExifInterface.ORIENTATION_NORMAL
-        }
-    }
+    private fun readExifOrientation(path: String): Int =
+        ImageOrientationNormalizer.readExifOrientation(path)
 
-    private fun readExifOrientationFromInterface(exif: ExifInterface): Int {
-        return exif.getAttributeInt(
-            ExifInterface.TAG_ORIENTATION,
-            ExifInterface.ORIENTATION_NORMAL
-        )
-    }
+    private fun readExifOrientationFromInterface(exif: ExifInterface): Int =
+        ImageOrientationNormalizer.readExifOrientation(exif)
 
     fun calculateInSampleSize(width: Int, height: Int, maxDim: Int): Int {
         if (maxDim <= 0) return 1

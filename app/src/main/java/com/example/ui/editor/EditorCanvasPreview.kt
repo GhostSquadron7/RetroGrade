@@ -1,6 +1,7 @@
 package com.example.ui.editor
 
 import android.graphics.Bitmap
+import android.graphics.RectF
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -9,15 +10,15 @@ import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -37,10 +38,15 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
+import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onSizeChanged
-import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
@@ -49,21 +55,24 @@ import com.example.data.model.BrushStroke
 import com.example.data.model.NormalizedPoint
 import com.example.data.model.PhotoEditState
 import com.example.data.model.PhotoFormat
+import com.example.data.model.PolaroidFrameStyle
+import com.example.frame.FrameCustomizationState
+import com.example.frame.PrintFrameRenderer
+import com.example.frame.ResolvedPrintFrameMetrics
+import com.example.frame.SignatureWatermarkConfig
 import com.example.performance.PerformanceConfig
-import com.example.ui.theme.CaveatHandwritingFamily
 import com.example.ui.theme.JetBrainsMonoFamily
 import com.example.ui.theme.MustardGold
 import com.example.ui.theme.PaperIvory
 import com.example.ui.theme.PlusJakartaSansFamily
 import com.example.ui.theme.TerracottaCoral
-import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.text.font.FontWeight
+import kotlin.math.min
 import kotlin.math.roundToInt
 
 /**
- * Interactive Polaroid print preview supporting live drawing strokes,
- * draggable stickers, draggable custom text overlays, press-and-hold Original compare,
- * and live Polaroid border & caption.
+ * Interactive print preview backed by the shared [PrintFrameRenderer] so paper textures,
+ * vintage & modern border decorations, thickness, corner radius, handwritten memories,
+ * and the optional RetroGrade Signature match high-resolution exports with exact fidelity.
  */
 @Composable
 fun EditorCanvasPreview(
@@ -81,55 +90,138 @@ fun EditorCanvasPreview(
     onAppendStroke: (NormalizedPoint) -> Unit,
     onFinishStroke: () -> Unit,
     modifier: Modifier = Modifier,
+    frameRenderer: PrintFrameRenderer? = null,
+    photoTimestampMs: Long = System.currentTimeMillis(),
     originalBitmap: Bitmap? = null,
+    stripBitmaps: List<Bitmap?> = emptyList(),
+    stripOriginalBitmaps: List<Bitmap?> = emptyList(),
+    selectedStripPanelIndex: Int? = null,
+    onSelectStripPanel: (Int?) -> Unit = {},
     isComparingOriginal: Boolean = false,
     onCompareHoldChanged: (Boolean) -> Unit = {},
     onOverlayDragStart: () -> Unit = {},
     performanceConfig: PerformanceConfig = PerformanceConfig()
 ) {
-    val format = editState.format
-    val frameStyle = editState.frameStyle
-    val isBorderless = format == PhotoFormat.STANDARD_PHOTO
-    val photoAspect = editState.cropPreset.ratio ?: format.imageAspectRatio
+    val context = LocalContext.current
+    val resolvedRenderer = remember(frameRenderer, context) {
+        frameRenderer ?: PrintFrameRenderer(context.applicationContext)
+    }
+
+    // Press-and-hold Original compare restores original white frame & hides watermark for true before/after
+    val effectiveEditState = remember(editState, isComparingOriginal) {
+        if (isComparingOriginal) {
+            editState.copy(
+                frameStyle = PolaroidFrameStyle.CLASSIC_WHITE,
+                frameCustomization = FrameCustomizationState.DEFAULT,
+                signatureWatermark = SignatureWatermarkConfig.DEFAULT,
+                caption = ""
+            )
+        } else {
+            editState
+        }
+    }
+
+    val format = effectiveEditState.format
+    val frameConfig = format.frameConfig
+    val isBorderless = !frameConfig.borderSpec.hasPaperBorder &&
+        !(format == PhotoFormat.STANDARD_PHOTO && effectiveEditState.frameCustomization.addFrameToStandard)
+
+    val photoAspect = (effectiveEditState.cropPreset.ratio ?: if (format == PhotoFormat.STANDARD_PHOTO) {
+        val actualBitmapAspect = bitmap
+            ?.takeUnless { it.isRecycled || it.width <= 0 || it.height <= 0 }
+            ?.let { it.width.toFloat() / it.height.toFloat() }
+        actualBitmapAspect ?: frameConfig.resolveViewfinderAspectRatio(
+            standardAspectRatio = effectiveEditState.standardAspectRatio,
+            isLandscape = effectiveEditState.capturedInLandscape == true
+        )
+    } else if (format.isStrip) {
+        1.25f
+    } else {
+        frameConfig.defaultImageAspectRatio
+    }).coerceIn(0.48f, 1.92f)
+
     // Cache ImageBitmap wrappers once per rendered bitmap to avoid allocations during drag/draw recompositions
-    val cachedEditedBitmap = remember(bitmap) { bitmap?.asImageBitmap() }
-    val cachedOriginalBitmap = remember(originalBitmap) { originalBitmap?.asImageBitmap() }
+    val cachedEditedBitmap = remember(bitmap) { bitmap?.takeUnless { it.isRecycled }?.asImageBitmap() }
+    val cachedOriginalBitmap = remember(originalBitmap) { originalBitmap?.takeUnless { it.isRecycled }?.asImageBitmap() }
+    val cachedStripEdited = remember(stripBitmaps) {
+        stripBitmaps.map { it?.takeUnless { b -> b.isRecycled }?.asImageBitmap() }
+    }
+    val cachedStripOriginal = remember(stripOriginalBitmaps) {
+        stripOriginalBitmaps.map { it?.takeUnless { b -> b.isRecycled }?.asImageBitmap() }
+    }
     val activeDisplayBitmap = if (isComparingOriginal && cachedOriginalBitmap != null) {
         cachedOriginalBitmap
     } else {
         cachedEditedBitmap
     }
 
-    Surface(
-        shape = RoundedCornerShape(if (isBorderless) 12.dp else 8.dp),
-        color = frameStyle.paperComposeColor,
-        shadowElevation = performanceConfig.polaroidCardShadowDp.dp,
-        modifier = modifier
-            .widthIn(max = if (format.isStrip) 200.dp else 320.dp)
-            .fillMaxWidth(if (format.isStrip) 0.56f else 0.86f)
-            .border(
-                width = 1.dp,
-                color = frameStyle.strokeComposeColor,
-                shape = RoundedCornerShape(if (isBorderless) 12.dp else 8.dp)
-            )
+    // Resolve shared print geometry at a crisp virtual pixel grid
+    val panelCount = if (format.isStrip) 3 else 1
+    val virtualPhotoW = 600
+    val virtualPhotoH = (virtualPhotoW / photoAspect).roundToInt().coerceIn(220, 1250)
+    val metrics = remember(virtualPhotoW, virtualPhotoH, effectiveEditState, panelCount, resolvedRenderer) {
+        resolvedRenderer.resolveMetrics(
+            photoWidth = virtualPhotoW,
+            photoHeight = virtualPhotoH,
+            editState = effectiveEditState,
+            panelCount = panelCount
+        )
+    }
+
+    val totalAspect = (metrics.totalWidthPx.toFloat() / metrics.totalHeightPx.toFloat().coerceAtLeast(1f))
+        .coerceIn(0.24f, 2.0f)
+
+    BoxWithConstraints(
+        modifier = modifier.fillMaxSize(),
+        contentAlignment = Alignment.Center
     ) {
-        Column(
-            modifier = Modifier.padding(
-                start = if (isBorderless) 0.dp else 12.dp,
-                end = if (isBorderless) 0.dp else 12.dp,
-                top = if (isBorderless) 0.dp else 12.dp,
-                bottom = if (isBorderless) 0.dp else if (format == PhotoFormat.SQUARE_INSTANT) 16.dp else 22.dp
-            ),
-            horizontalAlignment = Alignment.CenterHorizontally
+        val density = LocalDensity.current
+        val availW = maxWidth
+        val availH = maxHeight
+        val maxAllowedWidth = when {
+            format.isStrip -> 216.dp
+            isBorderless && photoAspect < 0.62f -> 260.dp
+            else -> 360.dp
+        }.coerceAtMost(availW)
+
+        // Fit strictly inside BOTH available width and height so bottom borders & signature never clip
+        val fittedWidth = remember(maxAllowedWidth, availH, totalAspect) {
+            val widthFromHeight = availH * totalAspect
+            min(maxAllowedWidth.value, widthFromHeight.value).coerceAtLeast(112f).dp
+        }
+        val fittedHeight = remember(fittedWidth, totalAspect) {
+            (fittedWidth.value / totalAspect).coerceAtLeast(112f).dp
+        }
+
+        val scaleFactor = remember(fittedWidth, metrics.totalWidthPx, density) {
+            with(density) { fittedWidth.toPx() } / metrics.totalWidthPx.toFloat().coerceAtLeast(1f)
+        }
+
+        val outerCornerDp = if (isBorderless) {
+            10.dp
+        } else {
+            with(density) { (metrics.cornerRadiusPx * scaleFactor).toDp() }
+        }
+        val previewShape = RoundedCornerShape(outerCornerDp)
+
+        Surface(
+            shape = previewShape,
+            color = Color.Transparent,
+            shadowElevation = performanceConfig.polaroidCardShadowDp.dp,
+            modifier = Modifier
+                .width(fittedWidth)
+                .height(fittedHeight)
+                .testTag("editor_canvas_print_card")
         ) {
-            if (format.isStrip) {
-                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            if (isBorderless) {
+                // Borderless Standard photo (default) with optional subtle on-image RetroGrade Signature
+                Box(modifier = Modifier.fillMaxSize()) {
                     InteractivePhotoSurface(
                         imageBitmap = activeDisplayBitmap,
                         isComparingOriginal = isComparingOriginal,
                         onCompareHoldChanged = onCompareHoldChanged,
-                        aspectRatio = 1.25f,
-                        editState = editState,
+                        aspectRatio = photoAspect,
+                        editState = effectiveEditState,
                         activeTab = activeTab,
                         activeStroke = activeStroke,
                         selectedStickerId = selectedStickerId,
@@ -141,66 +233,220 @@ fun EditorCanvasPreview(
                         onStartStroke = onStartStroke,
                         onAppendStroke = onAppendStroke,
                         onFinishStroke = onFinishStroke,
-                        onOverlayDragStart = onOverlayDragStart
+                        onOverlayDragStart = onOverlayDragStart,
+                        fillContainer = true
                     )
-                    // Secondary preview panels of the vertical strip
-                    repeat(2) {
-                        Box(
+
+                    if (effectiveEditState.signatureWatermark.enabled) {
+                        Canvas(
                             modifier = Modifier
-                                .fillMaxWidth()
-                                .aspectRatio(1.25f)
-                                .clip(RoundedCornerShape(2.dp))
-                                .background(Color(0xFF1F1C1A))
+                                .fillMaxSize()
+                                .testTag("editor_borderless_signature_overlay")
                         ) {
-                            if (activeDisplayBitmap != null) {
-                                Image(
-                                    bitmap = activeDisplayBitmap,
-                                    contentDescription = null,
-                                    contentScale = ContentScale.Crop,
-                                    modifier = Modifier.fillMaxSize()
+                            drawIntoCanvas { canvas ->
+                                resolvedRenderer.drawBorderlessImageSignature(
+                                    canvas = canvas.nativeCanvas,
+                                    imageWidth = size.width,
+                                    imageHeight = size.height,
+                                    watermark = effectiveEditState.signatureWatermark,
+                                    hasDateStampInBottomRight = effectiveEditState.showDateStamp
                                 )
                             }
                         }
                     }
                 }
             } else {
-                InteractivePhotoSurface(
-                    imageBitmap = activeDisplayBitmap,
-                    isComparingOriginal = isComparingOriginal,
-                    onCompareHoldChanged = onCompareHoldChanged,
-                    aspectRatio = photoAspect.coerceIn(0.56f, 1.5f),
-                    editState = editState,
-                    activeTab = activeTab,
-                    activeStroke = activeStroke,
-                    selectedStickerId = selectedStickerId,
-                    selectedTextId = selectedTextId,
-                    onSelectSticker = onSelectSticker,
-                    onMoveSticker = onMoveSticker,
-                    onSelectText = onSelectText,
-                    onMoveText = onMoveText,
-                    onStartStroke = onStartStroke,
-                    onAppendStroke = onAppendStroke,
-                    onFinishStroke = onFinishStroke,
-                    onOverlayDragStart = onOverlayDragStart
-                )
-            }
+                // Framed print: shared PrintFrameRenderer draws paper, texture, decorations, caption & signature
+                val sideDp = with(density) { (metrics.sideBorderPx * scaleFactor).toDp() }
+                val topDp = with(density) { (metrics.topBorderPx * scaleFactor).toDp() }
+                val bottomDp = with(density) { (metrics.bottomBorderPx * scaleFactor).toDp() }
+                val gapDp = with(density) { (metrics.gapPx * scaleFactor).toDp() }
+                val panelHeightDp = with(density) { (virtualPhotoH * scaleFactor).toDp() }
 
-            if (format.supportsCaption) {
-                Spacer(modifier = Modifier.height(10.dp))
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(32.dp),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Text(
-                        text = editState.caption.ifBlank { if (format.isStrip) "RetroGrade" else "" },
-                        fontFamily = CaveatHandwritingFamily,
-                        fontSize = 23.sp,
-                        color = frameStyle.inkComposeColor,
-                        maxLines = 1,
-                        textAlign = TextAlign.Center
-                    )
+                Box(modifier = Modifier.fillMaxSize()) {
+                    // Unified paper, texture, vintage/modern decorations, handwritten memory & RetroGrade Signature layer
+                    Canvas(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .testTag("editor_frame_backdrop_canvas")
+                    ) {
+                        val sx = size.width / metrics.totalWidthPx.toFloat().coerceAtLeast(1f)
+                        val sy = size.height / metrics.totalHeightPx.toFloat().coerceAtLeast(1f)
+                        val scaledMetrics = ResolvedPrintFrameMetrics(
+                            hasBorder = true,
+                            sideBorderPx = (metrics.sideBorderPx * sx).roundToInt(),
+                            topBorderPx = (metrics.topBorderPx * sy).roundToInt(),
+                            bottomBorderPx = (metrics.bottomBorderPx * sy).roundToInt(),
+                            gapPx = (metrics.gapPx * sy).roundToInt(),
+                            cornerRadiusPx = metrics.cornerRadiusPx * min(sx, sy),
+                            totalWidthPx = size.width.roundToInt().coerceAtLeast(1),
+                            totalHeightPx = size.height.roundToInt().coerceAtLeast(1),
+                            showMemoryArea = metrics.showMemoryArea
+                        )
+                        val photoW = (virtualPhotoW * sx)
+                        val photoH = (virtualPhotoH * sy)
+                        val photoRects = (0 until panelCount).map { idx ->
+                            val left = scaledMetrics.sideBorderPx.toFloat()
+                            val top = scaledMetrics.topBorderPx + idx * (photoH + scaledMetrics.gapPx)
+                            RectF(left, top, left + photoW, top + photoH)
+                        }
+
+                        drawIntoCanvas { canvas ->
+                            resolvedRenderer.renderFramePaperAndDecorations(
+                                canvas = canvas.nativeCanvas,
+                                metrics = scaledMetrics,
+                                photoRects = photoRects,
+                                editState = effectiveEditState,
+                                timestampMs = photoTimestampMs,
+                                drawPhotos = {}
+                            )
+                        }
+                    }
+
+                    // Interactive photo window(s) aligned pixel-for-pixel with metrics photoRects
+                    Column(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .padding(
+                                start = sideDp,
+                                end = sideDp,
+                                top = topDp,
+                                bottom = bottomDp
+                            ),
+                        horizontalAlignment = Alignment.CenterHorizontally
+                    ) {
+                        if (format.isStrip) {
+                            val isTripleStrip = effectiveEditState.isTripleShotStrip && cachedStripEdited.size == 3
+                            val panel0Bitmap = if (isTripleStrip) {
+                                if (isComparingOriginal) cachedStripOriginal.getOrNull(0) ?: cachedStripEdited[0]
+                                else cachedStripEdited[0]
+                            } else {
+                                activeDisplayBitmap
+                            }
+
+                            Column(verticalArrangement = Arrangement.spacedBy(gapDp)) {
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .height(panelHeightDp)
+                                        .then(
+                                            if (isTripleStrip && selectedStripPanelIndex == 0) {
+                                                Modifier.border(2.dp, TerracottaCoral, RoundedCornerShape(3.dp))
+                                            } else Modifier
+                                        )
+                                ) {
+                                    InteractivePhotoSurface(
+                                        imageBitmap = panel0Bitmap,
+                                        isComparingOriginal = isComparingOriginal,
+                                        onCompareHoldChanged = onCompareHoldChanged,
+                                        aspectRatio = 1.25f,
+                                        editState = effectiveEditState,
+                                        activeTab = activeTab,
+                                        activeStroke = activeStroke,
+                                        selectedStickerId = selectedStickerId,
+                                        selectedTextId = selectedTextId,
+                                        onSelectSticker = onSelectSticker,
+                                        onMoveSticker = onMoveSticker,
+                                        onSelectText = onSelectText,
+                                        onMoveText = onMoveText,
+                                        onStartStroke = onStartStroke,
+                                        onAppendStroke = onAppendStroke,
+                                        onFinishStroke = onFinishStroke,
+                                        onOverlayDragStart = onOverlayDragStart,
+                                        fillContainer = true
+                                    )
+                                    if (isTripleStrip) {
+                                        StripPanelIndexBadge(
+                                            index = 0,
+                                            selected = selectedStripPanelIndex == 0,
+                                            modifier = Modifier
+                                                .align(Alignment.TopEnd)
+                                                .padding(4.dp)
+                                        )
+                                    }
+                                }
+
+                                for (panelIndex in 1..2) {
+                                    val panelBitmap = if (isTripleStrip) {
+                                        if (isComparingOriginal) {
+                                            cachedStripOriginal.getOrNull(panelIndex) ?: cachedStripEdited.getOrNull(panelIndex)
+                                        } else {
+                                            cachedStripEdited.getOrNull(panelIndex)
+                                        }
+                                    } else {
+                                        activeDisplayBitmap
+                                    }
+                                    val isPanelSelected = isTripleStrip && selectedStripPanelIndex == panelIndex
+
+                                    Box(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .height(panelHeightDp)
+                                            .clip(RoundedCornerShape(2.dp))
+                                            .background(Color(0xFF1F1C1A))
+                                            .then(
+                                                if (isPanelSelected) {
+                                                    Modifier.border(2.dp, TerracottaCoral, RoundedCornerShape(2.dp))
+                                                } else Modifier
+                                            )
+                                            .then(
+                                                if (isTripleStrip) {
+                                                    Modifier.pointerInput(panelIndex, selectedStripPanelIndex) {
+                                                        detectTapGestures(
+                                                            onTap = {
+                                                                onSelectStripPanel(
+                                                                    if (selectedStripPanelIndex == panelIndex) null else panelIndex
+                                                                )
+                                                            }
+                                                        )
+                                                    }
+                                                } else Modifier
+                                            )
+                                            .testTag("editor_strip_canvas_panel_$panelIndex")
+                                    ) {
+                                        if (panelBitmap != null) {
+                                            Image(
+                                                bitmap = panelBitmap,
+                                                contentDescription = if (isTripleStrip) "Strip photo ${panelIndex + 1}" else null,
+                                                contentScale = ContentScale.Crop,
+                                                modifier = Modifier.fillMaxSize()
+                                            )
+                                        }
+                                        if (isTripleStrip) {
+                                            StripPanelIndexBadge(
+                                                index = panelIndex,
+                                                selected = isPanelSelected,
+                                                modifier = Modifier
+                                                    .align(Alignment.TopEnd)
+                                                    .padding(4.dp)
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        } else {
+                            InteractivePhotoSurface(
+                                imageBitmap = activeDisplayBitmap,
+                                isComparingOriginal = isComparingOriginal,
+                                onCompareHoldChanged = onCompareHoldChanged,
+                                aspectRatio = photoAspect,
+                                editState = effectiveEditState,
+                                activeTab = activeTab,
+                                activeStroke = activeStroke,
+                                selectedStickerId = selectedStickerId,
+                                selectedTextId = selectedTextId,
+                                onSelectSticker = onSelectSticker,
+                                onMoveSticker = onMoveSticker,
+                                onSelectText = onSelectText,
+                                onMoveText = onMoveText,
+                                onStartStroke = onStartStroke,
+                                onAppendStroke = onAppendStroke,
+                                onFinishStroke = onFinishStroke,
+                                onOverlayDragStart = onOverlayDragStart,
+                                fillContainer = true
+                            )
+                        }
+                    }
                 }
             }
         }
@@ -225,17 +471,16 @@ private fun InteractivePhotoSurface(
     onStartStroke: (NormalizedPoint) -> Unit,
     onAppendStroke: (NormalizedPoint) -> Unit,
     onFinishStroke: () -> Unit,
-    onOverlayDragStart: () -> Unit
+    onOverlayDragStart: () -> Unit,
+    fillContainer: Boolean = false
 ) {
     var boxSize by remember { mutableStateOf(IntSize.Zero) }
     val isDrawMode = activeTab == EditorTab.DRAW
     val scratchPath = remember { Path() }
 
     Box(
-        modifier = Modifier
-            .fillMaxWidth()
-            .aspectRatio(aspectRatio)
-            .clip(RoundedCornerShape(3.dp))
+        modifier = (if (fillContainer) Modifier.fillMaxSize() else Modifier.fillMaxWidth().aspectRatio(aspectRatio))
+            .clip(RoundedCornerShape(2.dp))
             .background(Color(0xFF1D1A18))
             .onSizeChanged { boxSize = it }
             .pointerInput(isDrawMode) {
@@ -351,7 +596,7 @@ private fun InteractivePhotoSurface(
             }
         }
 
-        // Draggable Stickers Layer (centered by actual measured size so preview matches exported print)
+        // Draggable Stickers Layer
         val containerW = boxSize.width.toFloat().coerceAtLeast(1f)
         val containerH = boxSize.height.toFloat().coerceAtLeast(1f)
         editState.stickers.forEach { sticker ->
@@ -406,7 +651,7 @@ private fun InteractivePhotoSurface(
             }
         }
 
-        // Draggable Custom Text Overlays Layer (centered by actual measured size so preview matches exported print)
+        // Draggable Custom Text Overlays Layer
         editState.textOverlays.forEach { overlay ->
             val selected = overlay.id == selectedTextId
             var textBoxSize by remember(overlay.id) { mutableStateOf(IntSize.Zero) }
@@ -460,5 +705,28 @@ private fun InteractivePhotoSurface(
                 )
             }
         }
+    }
+}
+
+@Composable
+private fun StripPanelIndexBadge(
+    index: Int,
+    selected: Boolean,
+    modifier: Modifier = Modifier
+) {
+    Box(
+        contentAlignment = Alignment.Center,
+        modifier = modifier
+            .clip(RoundedCornerShape(6.dp))
+            .background(if (selected) TerracottaCoral else Color.Black.copy(alpha = 0.62f))
+            .padding(horizontal = 5.dp, vertical = 2.dp)
+    ) {
+        Text(
+            text = "${index + 1}",
+            fontFamily = JetBrainsMonoFamily,
+            fontSize = 9.sp,
+            fontWeight = FontWeight.Bold,
+            color = PaperIvory
+        )
     }
 }

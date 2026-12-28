@@ -26,17 +26,21 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.displayCutout
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.imePadding
-import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -233,21 +237,36 @@ fun DynamicIslandPolaroidOverlay(
                 slideOutProgress.snapTo(0f)
                 centerExpandProgress.snapTo(0f)
 
-                // Phase 1: White edge peeks out, miniature real Polaroid slides smoothly from under the black pill
-                slideOutProgress.animateTo(
-                    targetValue = 1f,
-                    animationSpec = tween(durationMillis = 880, easing = FastOutSlowInEasing)
-                )
-                delay(90)
-
-                // Phase 2: Detach from slot and spring-expand gracefully to screen center with soft bounce
-                centerExpandProgress.animateTo(
-                    targetValue = 1f,
-                    animationSpec = spring(
-                        dampingRatio = 0.72f,
-                        stiffness = 195f
+                if (session.isBorderlessStandardReveal) {
+                    // Standard Mode: crisp, fast borderless film reveal (no compulsory instant-film emulsion lock)
+                    slideOutProgress.animateTo(
+                        targetValue = 1f,
+                        animationSpec = tween(durationMillis = 360, easing = FastOutSlowInEasing)
                     )
-                )
+                    centerExpandProgress.animateTo(
+                        targetValue = 1f,
+                        animationSpec = spring(
+                            dampingRatio = 0.80f,
+                            stiffness = 280f
+                        )
+                    )
+                } else {
+                    // Instant Film Modes (Classic, Mini, Square, Strip): physical Polaroid slot ejection
+                    slideOutProgress.animateTo(
+                        targetValue = 1f,
+                        animationSpec = tween(durationMillis = 880, easing = FastOutSlowInEasing)
+                    )
+                    delay(90)
+
+                    // Phase 2: Detach from slot and spring-expand gracefully to screen center with soft bounce
+                    centerExpandProgress.animateTo(
+                        targetValue = 1f,
+                        animationSpec = spring(
+                            dampingRatio = 0.72f,
+                            stiffness = 195f
+                        )
+                    )
+                }
                 onEjectionFinished()
             }
             DynamicIslandStage.DEVELOPING,
@@ -370,12 +389,17 @@ fun DynamicIslandPolaroidOverlay(
                     EjectingPolaroidCard(
                         bitmap = session.previewBitmap,
                         format = session.format,
-                        developProgress = if (session.stage == DynamicIslandStage.EJECTING) {
+                        standardAspectRatio = session.standardAspectRatio,
+                        capturedInLandscape = session.capturedInLandscape,
+                        developProgress = if (session.isBorderlessStandardReveal) {
+                            1f
+                        } else if (session.stage == DynamicIslandStage.EJECTING) {
                             (slideVal * 0.14f).coerceIn(0f, 0.14f)
                         } else {
                             smoothDevelop
                         },
                         caption = session.caption,
+                        stripBitmaps = session.stripPreviewBitmaps,
                         elevationDp = staticCardShadowDp,
                         compactHeight = isLandscape
                     )
@@ -393,7 +417,11 @@ fun DynamicIslandPolaroidOverlay(
                     modifier = Modifier
                         .align(Alignment.BottomCenter)
                         .fillMaxWidth()
-                        .navigationBarsPadding()
+                        .windowInsetsPadding(
+                            WindowInsets.displayCutout.only(
+                                WindowInsetsSides.Horizontal + WindowInsetsSides.Bottom
+                            )
+                        )
                         .imePadding()
                 ) {
                     PrintActionSheet(
@@ -447,12 +475,20 @@ fun DynamicIslandPolaroidOverlay(
                     )
                     .testTag("snapora_dynamic_island_pill")
             ) {
+                val capsuleFormatLabel = if (session.format == PhotoFormat.STANDARD_PHOTO) {
+                    session.standardAspectRatio.readoutLabel(session.capturedInLandscape == true)
+                } else {
+                    session.format.shortLabel
+                }
                 DynamicIslandCapsuleContent(
                     stage = session.stage,
                     cutoutType = metrics.cutoutType,
                     cameraReady = cameraReady,
                     developProgress = smoothDevelop,
-                    formatLabel = session.format.shortLabel,
+                    formatLabel = capsuleFormatLabel,
+                    isBorderlessReveal = session.isBorderlessStandardReveal,
+                    isTripleShotActive = session.isTripleShotActiveInCamera,
+                    tripleShotCapturedCount = session.tripleShotCapturedCount,
                     pulseEnabled = !isPaused && performanceConfig.enableAmbientPulse
                 )
 
@@ -488,6 +524,9 @@ private fun DynamicIslandCapsuleContent(
     cameraReady: Boolean,
     developProgress: Float,
     formatLabel: String,
+    isBorderlessReveal: Boolean,
+    isTripleShotActive: Boolean,
+    tripleShotCapturedCount: Int,
     pulseEnabled: Boolean
 ) {
     if (stage == DynamicIslandStage.CLOSED) return
@@ -501,11 +540,19 @@ private fun DynamicIslandCapsuleContent(
     }
 
     val statusText = when (stage) {
-        DynamicIslandStage.CAPTURING -> "SNAP"
-        DynamicIslandStage.EJECTING -> "PRINT"
+        DynamicIslandStage.CAPTURING -> if (isTripleShotActive) {
+            "${(tripleShotCapturedCount + 1).coerceIn(1, 3)}/3"
+        } else {
+            "SNAP"
+        }
+        DynamicIslandStage.EJECTING -> if (isBorderlessReveal) "PHOTO" else "PRINT"
         DynamicIslandStage.DEVELOPING -> "${(developProgress * 100).roundToInt()}%"
         DynamicIslandStage.COMPLETED -> "READY"
-        else -> formatLabel.uppercase()
+        else -> if (isTripleShotActive) {
+            "${tripleShotCapturedCount.coerceIn(0, 3)}/3"
+        } else {
+            formatLabel.uppercase()
+        }
     }
 
     // Intelligently place compact left/right wings so the physical front camera hole stays unobstructed
@@ -581,9 +628,24 @@ private fun DynamicIslandCapsuleContent(
                         modifier = Modifier.size(13.dp)
                     )
                     Row(horizontalArrangement = Arrangement.spacedBy(1.5.dp)) {
-                        Box(modifier = Modifier.size(3.dp).clip(CircleShape).background(TerracottaCoral))
-                        Box(modifier = Modifier.size(3.dp).clip(CircleShape).background(MustardGold))
-                        Box(modifier = Modifier.size(3.dp).clip(CircleShape).background(DustyBlue))
+                        if (isTripleShotActive) {
+                            val dotColors = listOf(TerracottaCoral, MustardGold, BotanicalSage)
+                            for (i in 0 until 3) {
+                                val filled = i < tripleShotCapturedCount
+                                Box(
+                                    modifier = Modifier
+                                        .size(3.5.dp)
+                                        .clip(CircleShape)
+                                        .background(
+                                            if (filled) dotColors[i] else PaperIvory.copy(alpha = 0.25f)
+                                        )
+                                )
+                            }
+                        } else {
+                            Box(modifier = Modifier.size(3.dp).clip(CircleShape).background(TerracottaCoral))
+                            Box(modifier = Modifier.size(3.dp).clip(CircleShape).background(MustardGold))
+                            Box(modifier = Modifier.size(3.dp).clip(CircleShape).background(DustyBlue))
+                        }
                     }
                 }
 
@@ -649,68 +711,117 @@ private fun DynamicIslandLedDot(
 private fun EjectingPolaroidCard(
     bitmap: Bitmap?,
     format: PhotoFormat,
+    standardAspectRatio: com.example.data.model.StandardAspectRatio,
+    capturedInLandscape: Boolean?,
     developProgress: Float,
     caption: String,
+    stripBitmaps: List<Bitmap> = emptyList(),
     elevationDp: androidx.compose.ui.unit.Dp,
     compactHeight: Boolean = false
 ) {
-    // Wrap native Bitmap into Compose ImageBitmap ONCE per captured photo (not per animation frame)
+    val frameConfig = format.frameConfig
+    val isBorderless = !frameConfig.borderSpec.hasPaperBorder
+
+    // Wrap native Bitmap(s) into Compose ImageBitmap ONCE per captured photo (not per animation frame)
     val cachedImageBitmap = remember(bitmap) {
         bitmap?.takeUnless { it.isRecycled }?.asImageBitmap()
     }
+    val cachedStripBitmaps = remember(stripBitmaps) {
+        stripBitmaps.map { bmp -> bmp.takeUnless { it.isRecycled }?.asImageBitmap() }
+    }
 
     // Quantize saturation steps to 2% increments to avoid allocating 60 ColorMatrix objects/sec
-    val quantizedStep = (developProgress * 50f).roundToInt().coerceIn(0, 50)
+    val effectiveProgress = if (isBorderless) 1f else developProgress
+    val quantizedStep = (effectiveProgress * 50f).roundToInt().coerceIn(0, 50)
     val developColorFilter = remember(quantizedStep) {
         val sat = (0.12f + (quantizedStep / 50f) * 0.88f).coerceIn(0.12f, 1f)
         val matrix = ColorMatrix().apply { setToSaturation(sat) }
         ColorFilter.colorMatrix(matrix)
     }
 
-    val photoAspect = when (format) {
-        PhotoFormat.SQUARE_INSTANT -> 1f
-        PhotoFormat.MINI_POLAROID,
-        PhotoFormat.STANDARD_PHOTO -> 0.75f
-        PhotoFormat.VERTICAL_STRIP -> 1.25f
+    val photoAspect = if (isBorderless) {
+        val actualBitmapAspect = bitmap
+            ?.takeUnless { it.isRecycled || it.width <= 0 || it.height <= 0 }
+            ?.let { it.width.toFloat() / it.height.toFloat() }
+        (actualBitmapAspect ?: frameConfig.resolveViewfinderAspectRatio(
+            standardAspectRatio = standardAspectRatio,
+            isLandscape = capturedInLandscape == true
+        )).coerceIn(0.50f, 1.90f)
+    } else {
+        frameConfig.defaultImageAspectRatio
     }
 
-    val isBorderless = format == PhotoFormat.STANDARD_PHOTO
     val cardWidth = when {
         compactHeight && format.isStrip -> 118.dp
+        compactHeight && isBorderless && photoAspect < 0.70f -> 124.dp
         compactHeight -> 164.dp
         format.isStrip -> 206.dp
+        isBorderless && photoAspect < 0.62f -> 226.dp // 9:16 portrait fits cleanly above action sheet
+        isBorderless && photoAspect < 0.72f -> 258.dp // 2:3 portrait
+        isBorderless && photoAspect > 1.25f -> 316.dp // landscape 3:2 / 4:3 / 16:9
         else -> 292.dp
     }
+    val sidePad = when {
+        isBorderless -> 0.dp
+        format == PhotoFormat.CLASSIC_POLAROID -> 15.dp
+        format == PhotoFormat.SQUARE_INSTANT -> 11.dp
+        else -> 13.dp
+    }
+    val topPad = when {
+        isBorderless -> 0.dp
+        format == PhotoFormat.CLASSIC_POLAROID -> 16.dp
+        format == PhotoFormat.SQUARE_INSTANT -> 11.dp
+        else -> 13.dp
+    }
+    val bottomPad = when {
+        isBorderless -> 0.dp
+        format == PhotoFormat.CLASSIC_POLAROID -> 30.dp
+        format == PhotoFormat.SQUARE_INSTANT -> 15.dp
+        else -> 24.dp
+    }
 
+    val cardShape = RoundedCornerShape(if (isBorderless) 14.dp else 6.dp)
     Surface(
-        shape = RoundedCornerShape(if (isBorderless) 12.dp else 6.dp),
-        color = PaperIvory,
+        shape = cardShape,
+        color = if (isBorderless) Color.Transparent else PaperIvory,
         shadowElevation = elevationDp,
         modifier = Modifier
             .width(cardWidth)
-            .border(
-                width = 1.dp,
-                color = Color(0xFFE5DDD0),
-                shape = RoundedCornerShape(if (isBorderless) 12.dp else 6.dp)
+            .then(
+                if (isBorderless) {
+                    Modifier
+                } else {
+                    Modifier.border(
+                        width = 1.dp,
+                        color = Color(0xFFE5DDD0),
+                        shape = cardShape
+                    )
+                }
             )
     ) {
         Column(
             modifier = Modifier.padding(
-                start = if (isBorderless) 0.dp else 13.dp,
-                end = if (isBorderless) 0.dp else 13.dp,
-                top = if (isBorderless) 0.dp else 13.dp,
-                bottom = if (isBorderless) 0.dp else if (format == PhotoFormat.SQUARE_INSTANT) 16.dp else 24.dp
+                start = sidePad,
+                end = sidePad,
+                top = topPad,
+                bottom = bottomPad
             ),
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
             if (format.isStrip) {
                 Column(verticalArrangement = Arrangement.spacedBy(7.dp)) {
-                    repeat(3) {
+                    for (index in 0 until 3) {
+                        val panelImage = if (cachedStripBitmaps.size == 3) {
+                            cachedStripBitmaps[index] ?: cachedImageBitmap
+                        } else {
+                            cachedImageBitmap
+                        }
                         EmulsionFrameWindow(
-                            imageBitmap = cachedImageBitmap,
+                            imageBitmap = panelImage,
                             aspectRatio = photoAspect,
-                            progress = developProgress,
-                            colorFilter = developColorFilter
+                            progress = effectiveProgress,
+                            colorFilter = developColorFilter,
+                            cornerRadiusDp = 2.dp
                         )
                     }
                 }
@@ -718,12 +829,13 @@ private fun EjectingPolaroidCard(
                 EmulsionFrameWindow(
                     imageBitmap = cachedImageBitmap,
                     aspectRatio = photoAspect,
-                    progress = developProgress,
-                    colorFilter = developColorFilter
+                    progress = effectiveProgress,
+                    colorFilter = developColorFilter,
+                    cornerRadiusDp = if (isBorderless) 14.dp else 2.dp
                 )
             }
 
-            if (format.supportsCaption) {
+            if (frameConfig.memoryAreaSpec.supportsCaption) {
                 Spacer(modifier = Modifier.height(12.dp))
                 Box(
                     modifier = Modifier
@@ -733,7 +845,7 @@ private fun EjectingPolaroidCard(
                 ) {
                     Text(
                         text = caption.ifBlank {
-                            if (developProgress < 0.99f) "developing print…" else ""
+                            if (effectiveProgress < 0.99f) "developing print…" else ""
                         },
                         fontFamily = CaveatHandwritingFamily,
                         fontSize = 23.sp,
@@ -752,13 +864,14 @@ private fun EmulsionFrameWindow(
     imageBitmap: androidx.compose.ui.graphics.ImageBitmap?,
     aspectRatio: Float,
     progress: Float,
-    colorFilter: ColorFilter
+    colorFilter: ColorFilter,
+    cornerRadiusDp: androidx.compose.ui.unit.Dp = 2.dp
 ) {
     Box(
         modifier = Modifier
             .fillMaxWidth()
             .aspectRatio(aspectRatio)
-            .clip(RoundedCornerShape(2.dp))
+            .clip(RoundedCornerShape(cornerRadiusDp))
             .background(Color(0xFF171B1A)),
         contentAlignment = Alignment.Center
     ) {
@@ -943,7 +1056,15 @@ private fun PrintActionSheet(
                     } else {
                         Icon(Icons.Default.Check, contentDescription = null, tint = Color.White, modifier = Modifier.size(20.dp))
                         Spacer(modifier = Modifier.width(8.dp))
-                        Text("Save Print", color = Color.White, style = MaterialTheme.typography.labelLarge)
+                        Text(
+                            text = if (session.isBorderlessStandardReveal) {
+                                stringResource(R.string.standard_save_photo)
+                            } else {
+                                "Save Print"
+                            },
+                            color = Color.White,
+                            style = MaterialTheme.typography.labelLarge
+                        )
                     }
                 }
 

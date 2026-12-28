@@ -213,6 +213,8 @@ object UniversalCameraDiscoveryEngine {
 
             val oisModes = chars.get(CameraCharacteristics.LENS_INFO_AVAILABLE_OPTICAL_STABILIZATION) ?: IntArray(0)
             val supportsOis = oisModes.contains(CameraMetadata.LENS_OPTICAL_STABILIZATION_MODE_ON)
+            val eisModes = chars.get(CameraCharacteristics.CONTROL_AVAILABLE_VIDEO_STABILIZATION_MODES) ?: IntArray(0)
+            val supportsEis = eisModes.any { it != CameraMetadata.CONTROL_VIDEO_STABILIZATION_MODE_OFF }
 
             val afModes = chars.get(CameraCharacteristics.CONTROL_AF_AVAILABLE_MODES) ?: IntArray(0)
             val supportsAf = afModes.any {
@@ -246,6 +248,9 @@ object UniversalCameraDiscoveryEngine {
             } else {
                 null
             }
+            val maxDigitalZoom = (chars.get(CameraCharacteristics.SCALER_AVAILABLE_MAX_DIGITAL_ZOOM) ?: 1f)
+                .takeIf { it.isFinite() && it >= 1f } ?: 1f
+            val activeArray = chars.get(CameraCharacteristics.SENSOR_INFO_ACTIVE_ARRAY_SIZE)
             val supportsActivePhysKey = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                 runCatching {
                     chars.availableCaptureResultKeys.any {
@@ -280,7 +285,11 @@ object UniversalCameraDiscoveryEngine {
                 maxAperture = maxAperture,
                 supportedFpsRanges = fpsRanges,
                 supportsLogicalZoomRatio = zoomRange != null && zoomRange.upper > zoomRange.lower,
-                logicalZoomRatioRange = zoomRange
+                logicalZoomRatioRange = zoomRange,
+                maxDigitalZoom = maxDigitalZoom,
+                activeArrayWidth = activeArray?.width() ?: 0,
+                activeArrayHeight = activeArray?.height() ?: 0,
+                supportsVideoStabilization = supportsEis
             )
 
             RawCameraCharacteristicsSnapshot(
@@ -355,7 +364,10 @@ object UniversalCameraDiscoveryEngine {
                 supportsZoomRatioControl = snap.capabilities.supportsLogicalZoomRatio,
                 zoomRatioRangeLabel = zr?.let {
                     String.format(java.util.Locale.US, "%.2f×–%.1f×", it.lower, it.upper)
-                }
+                },
+                maxDigitalZoom = snap.capabilities.maxDigitalZoom,
+                minZoomRatio = zr?.lower,
+                maxZoomRatio = zr?.upper
             )
         }
 

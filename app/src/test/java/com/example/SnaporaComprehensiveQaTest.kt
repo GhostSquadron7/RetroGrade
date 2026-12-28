@@ -499,23 +499,33 @@ class SnaporaComprehensiveQaTest {
 
     @Test
     fun `settings repository persists all user preferences cleanly`(): Unit = runBlocking {
-        settingsRepository.setOnboardingCompleted(true)
-        settingsRepository.setSoundEnabled(false)
-        settingsRepository.setHapticsEnabled(false)
-        settingsRepository.setShakeToDevelopEnabled(false)
-        settingsRepository.setMirrorFrontCamera(false)
-        settingsRepository.setShowDateStamp(false)
-        settingsRepository.setAutoSaveToDeviceGallery(true)
-        settingsRepository.setDefaultFormat(PhotoFormat.VERTICAL_STRIP)
+        try {
+            settingsRepository.setOnboardingCompleted(true)
+            settingsRepository.setSoundEnabled(false)
+            settingsRepository.setHapticsEnabled(false)
+            settingsRepository.setShakeToDevelopEnabled(false)
+            settingsRepository.setMirrorFrontCamera(false)
+            settingsRepository.setShowDateStamp(false)
+            settingsRepository.setAutoSaveToDeviceGallery(true)
+            settingsRepository.setDefaultFormat(PhotoFormat.VERTICAL_STRIP)
 
-        val loaded = settingsRepository.settingsFlow.first()
-        assertTrue(loaded.hasCompletedOnboarding)
-        assertFalse(loaded.soundEnabled)
-        assertFalse(loaded.hapticsEnabled)
-        assertFalse(loaded.shakeToDevelopEnabled)
-        assertFalse(loaded.mirrorFrontCamera)
-        assertFalse(loaded.showDateStamp)
-        assertTrue(loaded.autoSaveToDeviceGallery)
-        assertEquals(PhotoFormat.VERTICAL_STRIP, loaded.defaultFormat)
+            val loaded = settingsRepository.settingsFlow.first()
+            assertTrue(loaded.hasCompletedOnboarding)
+            assertFalse(loaded.soundEnabled)
+            assertFalse(loaded.hapticsEnabled)
+            assertFalse(loaded.shakeToDevelopEnabled)
+            assertFalse(loaded.mirrorFrontCamera)
+            assertFalse(loaded.showDateStamp)
+            assertTrue(loaded.autoSaveToDeviceGallery)
+            assertEquals(PhotoFormat.VERTICAL_STRIP, loaded.defaultFormat)
+        } finally {
+            settingsRepository.setSoundEnabled(true)
+            settingsRepository.setHapticsEnabled(true)
+            settingsRepository.setShakeToDevelopEnabled(true)
+            settingsRepository.setMirrorFrontCamera(true)
+            settingsRepository.setShowDateStamp(true)
+            settingsRepository.setAutoSaveToDeviceGallery(false)
+            settingsRepository.setDefaultFormat(PhotoFormat.SQUARE_INSTANT)
+        }
     }
 }

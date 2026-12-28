@@ -23,12 +23,11 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.imePadding
-import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import com.example.ui.system.immersiveSafeAreaPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -78,6 +77,9 @@ import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.R
 import com.example.data.model.PhotoFormat
@@ -126,11 +128,35 @@ fun DevelopScreen(
         )
     }
 
-    // 2. Smooth 4.2-second natural chemical development loop
-    LaunchedEffect(Unit) {
-        delay(420) // Begin developing while finishing ejection
+    val lifecycleOwner = LocalLifecycleOwner.current
+    var isLifecyclePaused by remember { mutableStateOf(false) }
+
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            when (event) {
+                Lifecycle.Event.ON_PAUSE, Lifecycle.Event.ON_STOP -> {
+                    isLifecyclePaused = true
+                }
+                Lifecycle.Event.ON_RESUME -> {
+                    isLifecyclePaused = false
+                }
+                else -> Unit
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
+        }
+    }
+
+    // 2. Smooth 4.2-second natural chemical development loop (strictly paused while backgrounded)
+    LaunchedEffect(isLifecyclePaused) {
+        if (isLifecyclePaused) return@LaunchedEffect
+        if (viewModel.uiState.value.developProgress <= 0f) {
+            delay(420) // Begin developing while finishing ejection
+        }
         var shimmerCounter = 0
-        while (!viewModel.uiState.value.isFullyDeveloped) {
+        while (!viewModel.uiState.value.isFullyDeveloped && !isLifecyclePaused) {
             delay(50)
             viewModel.advanceProgress(0.012f) // ~4.2 seconds total natural reveal
             shimmerCounter++
@@ -166,9 +192,12 @@ fun DevelopScreen(
         }
     }
 
-    // 5. Real hardware accelerometer listener for shake-to-develop
-    DisposableEffect(userSettings.shakeToDevelopEnabled) {
-        val detector = if (userSettings.shakeToDevelopEnabled) {
+    // 5. Real hardware accelerometer listener for shake-to-develop:
+    // Automatically unregistered as soon as the print finishes developing OR when backgrounded.
+    val shouldListenForShake =
+        !isLifecyclePaused && !uiState.isFullyDeveloped && userSettings.shakeToDevelopEnabled
+    DisposableEffect(shouldListenForShake) {
+        val detector = if (shouldListenForShake) {
             ShakeDetector(context) { intensity ->
                 viewModel.boostFromShake(intensity)
             }.also { it.start() }
@@ -196,8 +225,7 @@ fun DevelopScreen(
                     )
                 )
             )
-            .statusBarsPadding()
-            .navigationBarsPadding()
+            .immersiveSafeAreaPadding()
             .imePadding()
     ) {
         Column(
@@ -511,34 +539,61 @@ private fun DevelopingPolaroidCard(
         ColorFilter.colorMatrix(matrix)
     }
 
-    val photoAspect = when (format) {
-        PhotoFormat.SQUARE_INSTANT -> 1f
-        PhotoFormat.MINI_POLAROID,
-        PhotoFormat.STANDARD_PHOTO -> 0.75f
-        PhotoFormat.VERTICAL_STRIP -> 1.25f
+    val frameConfig = format.frameConfig
+    val isBorderless = !frameConfig.borderSpec.hasPaperBorder
+    val photoAspect = if (isBorderless) {
+        bitmap?.takeUnless { it.isRecycled || it.width <= 0 || it.height <= 0 }
+            ?.let { (it.width.toFloat() / it.height.toFloat()).coerceIn(0.50f, 1.90f) }
+            ?: frameConfig.defaultImageAspectRatio
+    } else {
+        frameConfig.defaultImageAspectRatio
     }
 
-    val isBorderless = format == PhotoFormat.STANDARD_PHOTO
+    val sidePad = when {
+        isBorderless -> 0.dp
+        format == PhotoFormat.CLASSIC_POLAROID -> 16.dp
+        format == PhotoFormat.SQUARE_INSTANT -> 12.dp
+        else -> 14.dp
+    }
+    val topPad = when {
+        isBorderless -> 0.dp
+        format == PhotoFormat.CLASSIC_POLAROID -> 17.dp
+        format == PhotoFormat.SQUARE_INSTANT -> 12.dp
+        else -> 14.dp
+    }
+    val bottomPad = when {
+        isBorderless -> 0.dp
+        format == PhotoFormat.CLASSIC_POLAROID -> 34.dp
+        format == PhotoFormat.SQUARE_INSTANT -> 18.dp
+        else -> 26.dp
+    }
 
+    val cardShape = RoundedCornerShape(if (isBorderless) 14.dp else 8.dp)
     Surface(
-        shape = RoundedCornerShape(if (isBorderless) 14.dp else 8.dp),
-        color = PaperIvory,
+        shape = cardShape,
+        color = if (isBorderless) Color.Transparent else PaperIvory,
         shadowElevation = 12.dp,
         modifier = Modifier
             .widthIn(max = if (format.isStrip) 220.dp else 310.dp)
             .fillMaxWidth(if (format.isStrip) 0.64f else 0.88f)
-            .border(
-                width = 1.dp,
-                color = Color(0xFFE5DDD0),
-                shape = RoundedCornerShape(if (isBorderless) 14.dp else 8.dp)
+            .then(
+                if (isBorderless) {
+                    Modifier
+                } else {
+                    Modifier.border(
+                        width = 1.dp,
+                        color = Color(0xFFE5DDD0),
+                        shape = cardShape
+                    )
+                }
             )
     ) {
         Column(
             modifier = Modifier.padding(
-                start = if (isBorderless) 0.dp else 14.dp,
-                end = if (isBorderless) 0.dp else 14.dp,
-                top = if (isBorderless) 0.dp else 14.dp,
-                bottom = if (isBorderless) 0.dp else if (format == PhotoFormat.SQUARE_INSTANT) 18.dp else 26.dp
+                start = sidePad,
+                end = sidePad,
+                top = topPad,
+                bottom = bottomPad
             ),
             horizontalAlignment = Alignment.CenterHorizontally
         ) {

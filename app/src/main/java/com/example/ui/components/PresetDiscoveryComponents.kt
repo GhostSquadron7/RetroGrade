@@ -470,7 +470,7 @@ fun PresetBrowserBottomSheet(
             recentIds = recentIds
         )
     }
-    val activePreset = remember(selectedPresetId) { PresetRegistry.findById(selectedPresetId) }
+    val activePreset = remember(selectedPresetId) { PresetRegistry.findByIdIncludingLegacy(selectedPresetId) }
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,

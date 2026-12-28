@@ -3,6 +3,7 @@ package com.example.ui.camera
 import android.content.Intent
 import android.graphics.Bitmap
 import android.net.Uri
+import android.util.Size
 import androidx.camera.core.CameraSelector
 import androidx.compose.runtime.Immutable
 import androidx.lifecycle.ViewModel
@@ -10,25 +11,34 @@ import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
 import com.example.BuildConfig
 import com.example.audio.SoundAndHapticsEngine
+import com.example.camera.ActiveZoomKind
 import com.example.camera.CameraDeviceDescriptor
 import com.example.camera.CameraFacingKind
 import com.example.camera.CameraHardwareInspector
 import com.example.camera.CameraHardwareStateStore
+import com.example.camera.CameraZoomMode
 import com.example.camera.DeviceHardwareProfile
 import com.example.camera.EmulatorDemoLens
 import com.example.camera.EmulatorDemoLensRegistry
+import com.example.camera.HybridZoomEngine
 import com.example.camera.LensDisplayMode
 import com.example.camera.LensVerificationState
 import com.example.camera.ManualCameraControls
 import com.example.camera.PhysicalCameraLens
+import com.example.camera.ZoomRangeSummary
+import com.example.camera.ZoomStopOption
 import com.example.data.local.PhotoEntity
 import com.example.data.local.PhotoRepository
 import com.example.data.local.SettingsRepository
 import com.example.data.local.UserSettings
 import com.example.data.model.FilmFilter
+import com.example.data.model.FrameAnimationStyle
 import com.example.data.model.PhotoEditState
 import com.example.data.model.PhotoFormat
 import com.example.data.model.PolaroidFrameStyle
+import com.example.data.model.StandardAspectRatio
+import com.example.data.model.StripCaptureMode
+import com.example.data.model.StripPanelEditState
 import com.example.imaging.PolaroidImageProcessor
 import com.example.performance.EffectivePerformanceProfile
 import com.example.performance.PerformanceConfig
@@ -59,6 +69,18 @@ enum class CameraTimerDuration(val seconds: Int, val shortLabel: String) {
     }
 }
 
+data class TripleShotSlot(
+    val panel: StripPanelEditState,
+    val thumbnailBitmap: Bitmap? = null
+)
+
+sealed interface PendingStripDiscardAction {
+    data class SwitchFormat(val targetFormat: PhotoFormat) : PendingStripDiscardAction
+    data class SwitchStripMode(val targetMode: StripCaptureMode) : PendingStripDiscardAction
+    data object RestartStrip : PendingStripDiscardAction
+    data object CancelStrip : PendingStripDiscardAction
+}
+
 @Immutable
 data class CameraUiState(
     val lensFacing: Int = CameraSelector.LENS_FACING_BACK,
@@ -76,6 +98,14 @@ data class CameraUiState(
     val maxExposureIndex: Int = 0,
     val exposureStepEv: Float = 0.5f,
     val selectedFormat: PhotoFormat = PhotoFormat.SQUARE_INSTANT,
+    val standardAspectRatio: StandardAspectRatio = StandardAspectRatio.DEFAULT,
+    val hasStandardRatioBeenManuallyChanged: Boolean = false,
+    val activeNativeSensorAspectRatio: Float? = null,
+    val stripCaptureMode: StripCaptureMode = StripCaptureMode.SINGLE_SHOT,
+    val hasStripModeBeenManuallyChanged: Boolean = false,
+    val tripleShotSlots: List<TripleShotSlot?> = listOf(null, null, null),
+    val activeRetakeSlotIndex: Int? = null,
+    val pendingStripDiscardAction: PendingStripDiscardAction? = null,
     val selectedFilter: FilmFilter = FilmFilter.POLAROID_600,
     val selectedPresetId: String = PresetRegistry.defaultCameraPreset.id,
     val activePresetCategory: PresetCategory = PresetCategory.ALL,
@@ -91,6 +121,13 @@ data class CameraUiState(
     val restrictedLensIds: Set<String> = emptySet(),
     val verificationState: LensVerificationState = LensVerificationState(),
     val lensDisplayMode: LensDisplayMode = LensDisplayMode.MAGNIFICATION,
+    val zoomMode: CameraZoomMode = CameraZoomMode.SMART_HYBRID,
+    val sensorRelativeZoom: Float = 1f,
+    val useLogicalZoom: Boolean = false,
+    val activeZoomKind: ActiveZoomKind = ActiveZoomKind.OPTICAL,
+    val effectiveEquivalentFocalMm: Float? = null,
+    val zoomSelectionReason: String = "",
+    val isZoomDialExpanded: Boolean = false,
     val isSwitchingLens: Boolean = false,
     val showProControls: Boolean = false,
     val manualControls: ManualCameraControls = ManualCameraControls(),
@@ -100,6 +137,24 @@ data class CameraUiState(
 ) {
     val selectedPreset: FilmPreset
         get() = PresetRegistry.findById(selectedPresetId)
+
+    val isTripleShotModeActive: Boolean
+        get() = selectedFormat == PhotoFormat.VERTICAL_STRIP &&
+            stripCaptureMode == StripCaptureMode.TRIPLE_SHOT
+
+    val tripleShotCapturedCount: Int
+        get() = tripleShotSlots.count { it != null }
+
+    val hasUnfinishedTripleShot: Boolean
+        get() = tripleShotCapturedCount in 1..2
+
+    val nextTripleShotSlotIndex: Int
+        get() = activeRetakeSlotIndex?.takeIf { it in 0..2 }
+            ?: tripleShotSlots.indexOfFirst { it == null }.takeIf { it >= 0 }
+            ?: 2
+
+    val tripleShotProgressText: String
+        get() = "$tripleShotCapturedCount/3"
 
     /**
      * Strictly true ONLY when running a debug build inside an Android Emulator AND the developer
@@ -156,14 +211,58 @@ data class CameraUiState(
     val supportsSelfieMirror: Boolean
         get() = activeCamera?.supportsSelfieMirror ?: isFrontCamera
 
+    val activeZoomRange: ZoomRangeSummary
+        get() {
+            val profile = hardwareProfile
+            return if (profile != null) {
+                profile.zoomRangeForFacing(
+                    facing = activeFacingKind,
+                    zoomMode = zoomMode,
+                    restrictedLensIds = restrictedLensIds
+                )
+            } else {
+                ZoomRangeSummary(
+                    minZoom = minZoomRatio,
+                    maxZoom = maxZoomRatio,
+                    maxHardwareDigitalZoom = maxZoomRatio,
+                    supportsContinuousZoom = maxZoomRatio > minZoomRatio + 0.05f,
+                    hasMultipleOpticalLenses = false
+                )
+            }
+        }
+
+    val zoomStops: List<ZoomStopOption>
+        get() {
+            val profile = hardwareProfile ?: return emptyList()
+            return HybridZoomEngine.buildZoomStops(
+                profile = profile,
+                facing = activeFacingKind,
+                zoomMode = zoomMode,
+                restrictedLensIds = restrictedLensIds
+            )
+        }
+
+    val currentZoomReadout: String
+        get() = HybridZoomEngine.formatZoomReadout(
+            zoom = zoomRatio,
+            displayMode = lensDisplayMode,
+            effectiveEqMm = effectiveEquivalentFocalMm ?: activePhysicalLens?.equivalentFocalLengthMm,
+            isNativeOptical = activeZoomKind == ActiveZoomKind.OPTICAL
+        )
+
     /**
-     * Hardware-Only Optical Zoom Policy:
-     * When running on the Native Hardware Camera2 engine, continuous zoom is enabled ONLY
-     * for genuine variable-focal-length optical lenses (never digital zoom).
+     * Adaptive Zoom Policy:
+     * - In [CameraZoomMode.SMART_HYBRID]: enables smooth continuous pinch & slider zoom across
+     *   the active facing's true public Camera2 hardware range (front & rear independently).
+     * - In [CameraZoomMode.OPTICAL_ONLY]: restricts continuous zoom strictly to genuine
+     *   variable-focal-length optical lenses (zero digital zoom).
      */
     val supportsZoom: Boolean
         get() = if (hardwareProfile != null) {
-            activePhysicalLens?.isVariableOpticalZoom == true
+            when (zoomMode) {
+                CameraZoomMode.SMART_HYBRID -> activeZoomRange.supportsContinuousZoom
+                CameraZoomMode.OPTICAL_ONLY -> activePhysicalLens?.isVariableOpticalZoom == true
+            }
         } else {
             activeCamera?.supportsZoom ?: (maxZoomRatio > minZoomRatio + 0.05f)
         }
@@ -233,6 +332,9 @@ class CameraViewModel(
     private var developLoopJob: Job? = null
     @Volatile
     private var isLifecyclePaused: Boolean = false
+    private var hasRestoredUnfinishedStrip: Boolean = false
+    @Volatile
+    private var pendingLocalZoomMode: CameraZoomMode? = null
 
     init {
         viewModelScope.launch {
@@ -245,6 +347,16 @@ class CameraViewModel(
                         userSettings.defaultFormat
                     } else {
                         state.selectedFormat
+                    }
+                    val nextStandardRatio = if (!state.hasStandardRatioBeenManuallyChanged) {
+                        userSettings.standardAspectRatio
+                    } else {
+                        state.standardAspectRatio
+                    }
+                    val nextStripMode = if (!state.hasStripModeBeenManuallyChanged) {
+                        userSettings.stripCaptureMode
+                    } else {
+                        state.stripCaptureMode
                     }
                     val nextPreset = if (!state.hasPresetBeenManuallyChanged) {
                         PresetRegistry.findById(userSettings.selectedCameraPresetId)
@@ -259,15 +371,159 @@ class CameraViewModel(
                     } else {
                         state.preferredCameraId
                     }
+                    val pendingZoom = pendingLocalZoomMode
+                    val nextZoomMode = when {
+                        pendingZoom == null -> userSettings.zoomMode
+                        userSettings.zoomMode == pendingZoom -> {
+                            pendingLocalZoomMode = null
+                            userSettings.zoomMode
+                        }
+                        else -> state.zoomMode
+                    }
+                    val zoomModeChanged = state.zoomMode != nextZoomMode
+                    hardwareStateStore?.updateZoomMode(nextZoomMode)
+                    val activeProfile = state.hardwareProfile
+                    val nextRange = activeProfile?.zoomRangeForFacing(
+                        facing = state.activeFacingKind,
+                        zoomMode = nextZoomMode,
+                        restrictedLensIds = state.restrictedLensIds
+                    )
+                    val snappedZoom = if (zoomModeChanged && nextZoomMode == CameraZoomMode.OPTICAL_ONLY) {
+                        state.activePhysicalLens?.opticalMagnification ?: 1f
+                    } else if (nextRange != null) {
+                        state.zoomRatio.coerceIn(nextRange.minZoom, nextRange.maxZoom)
+                    } else {
+                        state.zoomRatio
+                    }
                     state.copy(
                         selectedFormat = nextFormat,
+                        standardAspectRatio = nextStandardRatio,
+                        stripCaptureMode = nextStripMode,
                         selectedPresetId = nextPreset.id,
                         selectedFilter = nextPreset.legacyFilter,
                         preferredCameraId = nextPreferredId,
                         lensDisplayMode = userSettings.lensDisplayMode,
+                        zoomMode = nextZoomMode,
+                        minZoomRatio = nextRange?.minZoom ?: state.minZoomRatio,
+                        maxZoomRatio = nextRange?.maxZoom ?: state.maxZoomRatio,
+                        zoomRatio = snappedZoom,
+                        sensorRelativeZoom = if (zoomModeChanged && nextZoomMode == CameraZoomMode.OPTICAL_ONLY) {
+                            1f
+                        } else {
+                            state.sensorRelativeZoom
+                        },
+                        activeZoomKind = if (zoomModeChanged && nextZoomMode == CameraZoomMode.OPTICAL_ONLY) {
+                            ActiveZoomKind.OPTICAL
+                        } else {
+                            state.activeZoomKind
+                        },
+                        isZoomDialExpanded = if (nextZoomMode == CameraZoomMode.OPTICAL_ONLY) {
+                            false
+                        } else {
+                            state.isZoomDialExpanded
+                        },
                         emulatorLensDemoSettingEnabled = userSettings.emulatorLensDemoEnabled
                     )
                 }
+                _dynamicIsland.update { island ->
+                    if (!island.isPrintOverlayActive) {
+                        val currentState = _uiState.value
+                        island.copy(
+                            format = currentState.selectedFormat,
+                            standardAspectRatio = currentState.standardAspectRatio,
+                            stripCaptureMode = currentState.stripCaptureMode,
+                            tripleShotCapturedCount = currentState.tripleShotCapturedCount
+                        )
+                    } else {
+                        island
+                    }
+                }
+                if (!hasRestoredUnfinishedStrip) {
+                    hasRestoredUnfinishedStrip = true
+                    restoreUnfinishedTripleShotIfNeeded(userSettings.unfinishedTripleShotJson)
+                }
+            }
+        }
+    }
+
+    private fun restoreUnfinishedTripleShotIfNeeded(json: String) {
+        if (json.isBlank()) return
+        viewModelScope.launch {
+            val parsedSlots = PhotoEditState.parseStripPanelsSlotsJson(json)
+            val validSlots = MutableList<TripleShotSlot?>(3) { null }
+            var foundAny = false
+            for (index in 0 until 3) {
+                val panel = parsedSlots.getOrNull(index) ?: continue
+                if (!photoRepository.isAllowedCapturePath(panel.originalPath)) continue
+                val file = File(panel.originalPath)
+                if (!file.exists()) continue
+                val thumb = buildSlotThumbnail(file.absolutePath, panel.presetId)
+                validSlots[index] = TripleShotSlot(panel = panel, thumbnailBitmap = thumb)
+                foundAny = true
+            }
+            if (foundAny) {
+                val count = validSlots.count { it != null }
+                _uiState.update {
+                    it.copy(
+                        selectedFormat = PhotoFormat.VERTICAL_STRIP,
+                        stripCaptureMode = StripCaptureMode.TRIPLE_SHOT,
+                        hasFormatBeenManuallyChanged = true,
+                        hasStripModeBeenManuallyChanged = true,
+                        tripleShotSlots = validSlots
+                    )
+                }
+                _dynamicIsland.update { island ->
+                    if (!island.isPrintOverlayActive) {
+                        island.copy(
+                            format = PhotoFormat.VERTICAL_STRIP,
+                            stripCaptureMode = StripCaptureMode.TRIPLE_SHOT,
+                            tripleShotCapturedCount = count
+                        )
+                    } else island
+                }
+            } else {
+                settingsRepository.setUnfinishedTripleShotJson("")
+            }
+        }
+    }
+
+    private suspend fun buildSlotThumbnail(filePath: String, presetId: String): Bitmap? {
+        val decoded = runCatching {
+            imageProcessor.decodeBitmapSafely(
+                path = filePath,
+                maxDimension = 260,
+                preferredConfig = Bitmap.Config.RGB_565
+            )
+        }.getOrNull() ?: return null
+        return try {
+            val preset = PresetRegistry.findById(presetId)
+            imageProcessor.renderEditedPhotoWindow(
+                source = decoded,
+                editState = PhotoEditState(
+                    filter = preset.legacyFilter,
+                    presetId = preset.id,
+                    format = PhotoFormat.VERTICAL_STRIP,
+                    showDateStamp = false
+                ),
+                includeOverlays = false
+            )
+        } catch (_: Throwable) {
+            null
+        } finally {
+            if (!decoded.isRecycled) decoded.recycle()
+        }
+    }
+
+    private fun persistUnfinishedTripleShot(slots: List<TripleShotSlot?>) {
+        val panels = slots.map { it?.panel }
+        val json = if (panels.any { it != null }) {
+            PhotoEditState.serializeStripPanelsJson(panels)
+        } else {
+            ""
+        }
+        viewModelScope.launch {
+            kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable) {
+                settingsRepository.setUnfinishedTripleShotJson(json)
             }
         }
     }
@@ -277,13 +533,17 @@ class CameraViewModel(
     fun onCameraScreenResumed() {
         isLifecyclePaused = false
         val current = _dynamicIsland.value
+        val state = _uiState.value
         if (current.stage == DynamicIslandStage.CLOSED) {
             _dynamicIsland.update {
                 it.copy(
                     stage = DynamicIslandStage.EXPANDED,
-                    format = _uiState.value.selectedFormat,
-                    filter = _uiState.value.selectedFilter,
-                    presetId = _uiState.value.selectedPresetId
+                    format = state.selectedFormat,
+                    standardAspectRatio = state.standardAspectRatio,
+                    filter = state.selectedFilter,
+                    presetId = state.selectedPresetId,
+                    stripCaptureMode = state.stripCaptureMode,
+                    tripleShotCapturedCount = state.tripleShotCapturedCount
                 )
             }
         } else if (current.stage == DynamicIslandStage.DEVELOPING && current.developProgress < 1f) {
@@ -295,9 +555,16 @@ class CameraViewModel(
         isLifecyclePaused = true
         developLoopJob?.cancel()
         developLoopJob = null
-        // Recover cleanly if paused mid-shutter delay (e.g. during front screen-flash delay)
-        if (_uiState.value.isCapturing || _dynamicIsland.value.stage == DynamicIslandStage.CAPTURING) {
-            _uiState.update { it.copy(isCapturing = false, timerCountdownSeconds = 0) }
+        // Collapse transient zoom dial and recover cleanly if paused mid-shutter delay
+        _uiState.update { state ->
+            val wasCapturing = state.isCapturing || _dynamicIsland.value.stage == DynamicIslandStage.CAPTURING
+            state.copy(
+                isZoomDialExpanded = false,
+                isCapturing = if (wasCapturing) false else state.isCapturing,
+                timerCountdownSeconds = if (wasCapturing) 0 else state.timerCountdownSeconds
+            )
+        }
+        if (_dynamicIsland.value.stage == DynamicIslandStage.CAPTURING) {
             _dynamicIsland.update {
                 if (it.stage == DynamicIslandStage.CAPTURING) {
                     it.copy(stage = DynamicIslandStage.EXPANDED)
@@ -335,9 +602,12 @@ class CameraViewModel(
         _dynamicIsland.update {
             it.copy(
                 stage = DynamicIslandStage.CAPTURING,
-                format = _uiState.value.selectedFormat,
-                filter = _uiState.value.selectedFilter,
-                presetId = _uiState.value.selectedPresetId,
+                format = state.selectedFormat,
+                standardAspectRatio = state.standardAspectRatio,
+                filter = state.selectedFilter,
+                presetId = state.selectedPresetId,
+                stripCaptureMode = state.stripCaptureMode,
+                tripleShotCapturedCount = state.tripleShotCapturedCount,
                 errorMessage = null
             )
         }
@@ -345,14 +615,42 @@ class CameraViewModel(
     }
 
     /**
-     * Receives the real CameraX JPEG file, prepares the graded hardware preview bitmap,
-     * and launches the physical Dynamic Island Polaroid ejection sequence.
+     * Receives the real Camera2/CameraX JPEG file.
+     * - For Single Shot Strip, Classic, Mini, Square, and Standard: prepares graded preview bitmap and ejects/reveals immediately.
+     * - For Triple Shot Strip: stores raw capture + shot preset in the current booth slot; keeps camera open
+     *   for shots 1 & 2, and builds the 3-photo strip + launches Dynamic Island ejection upon shot 3.
      */
-    fun onRealCaptureSaved(captureFile: File) {
-        val chosenFormat = _uiState.value.selectedFormat
-        val chosenPreset = _uiState.value.selectedPreset
+    fun onRealCaptureSaved(
+        captureFile: File,
+        capturedInLandscape: Boolean? = null
+    ) {
+        val stateSnapshot = _uiState.value
+        val chosenFormat = stateSnapshot.selectedFormat
+        val chosenStandardRatio = stateSnapshot.standardAspectRatio
+        val chosenPreset = stateSnapshot.selectedPreset
         val chosenFilter = chosenPreset.legacyFilter
         val showDateStamp = settings.value.showDateStamp
+        val isTripleShot = chosenFormat == PhotoFormat.VERTICAL_STRIP &&
+            stateSnapshot.stripCaptureMode == StripCaptureMode.TRIPLE_SHOT
+
+        if (isTripleShot) {
+            val shotLensLabel = buildString {
+                stateSnapshot.activePhysicalLens?.summaryTitle?.let { append(it) }
+                if (stateSnapshot.zoomRatio > 1.04f || stateSnapshot.zoomRatio < 0.96f) {
+                    if (isNotEmpty()) append(" • ")
+                    append(HybridZoomEngine.formatLiveMagnification(stateSnapshot.zoomRatio))
+                    append(" ")
+                    append(stateSnapshot.activeZoomKind.badge)
+                }
+            }
+            handleTripleShotCaptureSaved(
+                captureFile = captureFile,
+                chosenPreset = chosenPreset,
+                showDateStamp = showDateStamp,
+                lensLabel = shotLensLabel
+            )
+            return
+        }
 
         viewModelScope.launch {
             val perf = performanceConfig.value
@@ -381,7 +679,9 @@ class CameraViewModel(
                         filter = chosenFilter,
                         presetId = chosenPreset.id,
                         format = chosenFormat,
-                        showDateStamp = showDateStamp
+                        showDateStamp = showDateStamp,
+                        standardAspectRatio = chosenStandardRatio,
+                        capturedInLandscape = capturedInLandscape
                     ),
                     includeOverlays = false
                 )
@@ -393,15 +693,183 @@ class CameraViewModel(
                 if (!decoded.isRecycled) decoded.recycle()
             }
 
+            val isBorderlessReveal = chosenFormat.frameConfig.animationStyle == FrameAnimationStyle.BORDERLESS_FILM_REVEAL
             _uiState.update { it.copy(isCapturing = false) }
             _dynamicIsland.value = DynamicIslandSession(
                 stage = DynamicIslandStage.EJECTING,
                 capturePath = captureFile.absolutePath,
                 format = chosenFormat,
+                standardAspectRatio = chosenStandardRatio,
+                capturedInLandscape = capturedInLandscape,
                 filter = chosenFilter,
                 presetId = chosenPreset.id,
                 frameStyle = PolaroidFrameStyle.CLASSIC_WHITE,
                 previewBitmap = gradedPreview,
+                stripCaptureMode = StripCaptureMode.SINGLE_SHOT,
+                stripPanels = emptyList(),
+                stripPreviewBitmaps = emptyList(),
+                tripleShotCapturedCount = 0,
+                caption = "",
+                developProgress = if (isBorderlessReveal) 1f else 0.08f,
+                shakeCount = 0,
+                savedPhotoId = null,
+                isSavingAction = false,
+                errorMessage = null
+            )
+            if (isBorderlessReveal) {
+                soundAndHaptics.playButtonTap()
+            } else {
+                soundAndHaptics.playPolaroidEject()
+            }
+        }
+    }
+
+    private fun handleTripleShotCaptureSaved(
+        captureFile: File,
+        chosenPreset: FilmPreset,
+        showDateStamp: Boolean,
+        lensLabel: String
+    ) {
+        viewModelScope.launch {
+            val slotThumb = buildSlotThumbnail(captureFile.absolutePath, chosenPreset.id)
+            if (slotThumb == null) {
+                captureFile.delete()
+                onCaptureFailed("Could not decode captured strip photograph. Please retake this shot.")
+                return@launch
+            }
+
+            val currentState = _uiState.value
+            val targetSlotIndex = currentState.nextTripleShotSlotIndex.coerceIn(0, 2)
+            val replacedOldPath = currentState.tripleShotSlots.getOrNull(targetSlotIndex)?.panel?.originalPath
+            val newPanel = StripPanelEditState(
+                originalPath = captureFile.absolutePath,
+                presetId = chosenPreset.id,
+                presetIntensity = 1f,
+                capturedAtMs = System.currentTimeMillis(),
+                lensLabel = lensLabel
+            )
+            val updatedSlots = currentState.tripleShotSlots.toMutableList().apply {
+                while (size < 3) add(null)
+                this[targetSlotIndex] = TripleShotSlot(panel = newPanel, thumbnailBitmap = slotThumb)
+            }
+
+            // Clean up any replaced capture file if the user retoke a specific slot
+            if (!replacedOldPath.isNullOrBlank() && replacedOldPath != captureFile.absolutePath) {
+                photoRepository.discardCaptureFile(replacedOldPath)
+            }
+
+            val filledCount = updatedSlots.count { it != null }
+            if (filledCount < 3) {
+                _uiState.update {
+                    it.copy(
+                        isCapturing = false,
+                        tripleShotSlots = updatedSlots,
+                        activeRetakeSlotIndex = null
+                    )
+                }
+                _dynamicIsland.update {
+                    it.copy(
+                        stage = DynamicIslandStage.EXPANDED,
+                        format = PhotoFormat.VERTICAL_STRIP,
+                        stripCaptureMode = StripCaptureMode.TRIPLE_SHOT,
+                        tripleShotCapturedCount = filledCount
+                    )
+                }
+                persistUnfinishedTripleShot(updatedSlots)
+                soundAndHaptics.playButtonTap()
+                return@launch
+            }
+
+            // All 3 manual shots captured: build independent preview bitmaps (graded ONCE per shot) and eject strip
+            val panels = updatedSlots.mapNotNull { it?.panel }
+            val perf = performanceConfig.value
+            val decodeConfig = if (perf.effectiveProfile == EffectivePerformanceProfile.LOW_MEMORY) {
+                Bitmap.Config.RGB_565
+            } else {
+                Bitmap.Config.ARGB_8888
+            }
+            val panelMaxDim = perf.ejectionPreviewMaxDim.coerceAtMost(840)
+            val gradedPreviews = ArrayList<Bitmap>(3)
+            var previewError: String? = null
+            for (panel in panels) {
+                val decoded = runCatching {
+                    imageProcessor.decodeBitmapSafely(
+                        path = panel.originalPath,
+                        maxDimension = panelMaxDim,
+                        preferredConfig = decodeConfig
+                    )
+                }.getOrNull()
+                if (decoded == null) {
+                    previewError = "Could not assemble strip preview for one of the captured shots."
+                    break
+                }
+                val panelPreset = panel.resolvedPreset()
+                val graded = try {
+                    imageProcessor.renderEditedPhotoWindow(
+                        source = decoded,
+                        editState = PhotoEditState(
+                            filter = panelPreset.legacyFilter,
+                            presetId = panelPreset.id,
+                            presetIntensity = panel.presetIntensity,
+                            format = PhotoFormat.VERTICAL_STRIP,
+                            showDateStamp = showDateStamp
+                        ),
+                        timestampMs = panel.capturedAtMs,
+                        includeOverlays = false
+                    )
+                } catch (t: Throwable) {
+                    previewError = "Unable to process Triple Shot strip: ${t.localizedMessage ?: "memory limit reached"}"
+                    null
+                } finally {
+                    if (!decoded.isRecycled) decoded.recycle()
+                }
+                if (graded == null) break
+                gradedPreviews.add(graded)
+            }
+
+            if (previewError != null || gradedPreviews.size != 3) {
+                gradedPreviews.forEach { if (!it.isRecycled) it.recycle() }
+                // Preserve slots 1 & 2 if shot 3 failed assembly, keep camera usable
+                _uiState.update {
+                    it.copy(
+                        isCapturing = false,
+                        tripleShotSlots = updatedSlots,
+                        activeRetakeSlotIndex = null,
+                        statusBanner = previewError ?: "Could not assemble Triple Shot strip."
+                    )
+                }
+                _dynamicIsland.update {
+                    it.copy(
+                        stage = DynamicIslandStage.EXPANDED,
+                        tripleShotCapturedCount = filledCount
+                    )
+                }
+                return@launch
+            }
+
+            // Clear unfinished booth slots now that the completed 3-shot strip enters Dynamic Island ejection
+            val clearedSlots = listOf<TripleShotSlot?>(null, null, null)
+            settingsRepository.setUnfinishedTripleShotJson("")
+            _uiState.update {
+                it.copy(
+                    isCapturing = false,
+                    tripleShotSlots = clearedSlots,
+                    activeRetakeSlotIndex = null
+                )
+            }
+            val firstPreset = panels.first().resolvedPreset()
+            _dynamicIsland.value = DynamicIslandSession(
+                stage = DynamicIslandStage.EJECTING,
+                capturePath = panels.first().originalPath,
+                format = PhotoFormat.VERTICAL_STRIP,
+                filter = firstPreset.legacyFilter,
+                presetId = firstPreset.id,
+                frameStyle = PolaroidFrameStyle.CLASSIC_WHITE,
+                previewBitmap = gradedPreviews.first(),
+                stripCaptureMode = StripCaptureMode.TRIPLE_SHOT,
+                stripPanels = panels,
+                stripPreviewBitmaps = gradedPreviews,
+                tripleShotCapturedCount = 3,
                 caption = "",
                 developProgress = 0.08f,
                 shakeCount = 0,
@@ -430,6 +898,18 @@ class CameraViewModel(
     fun onEjectionAnimationCompleted() {
         val current = _dynamicIsland.value
         if (current.stage != DynamicIslandStage.EJECTING) return
+        if (current.isBorderlessStandardReveal) {
+            developLoopJob?.cancel()
+            developLoopJob = null
+            _dynamicIsland.update {
+                it.copy(
+                    stage = DynamicIslandStage.COMPLETED,
+                    developProgress = 1f
+                )
+            }
+            soundAndHaptics.playDevelopComplete()
+            return
+        }
         _dynamicIsland.update {
             it.copy(
                 stage = DynamicIslandStage.DEVELOPING,
@@ -525,22 +1005,38 @@ class CameraViewModel(
                 presetId = session.presetId,
                 format = session.format,
                 frameStyle = session.frameStyle,
-                caption = session.caption,
-                showDateStamp = currentSettings.showDateStamp
+                caption = if (session.format.frameConfig.memoryAreaSpec.supportsCaption) session.caption else "",
+                showDateStamp = currentSettings.showDateStamp,
+                standardAspectRatio = session.standardAspectRatio,
+                capturedInLandscape = session.capturedInLandscape,
+                stripCaptureMode = session.stripCaptureMode,
+                stripPanels = session.stripPanels
             )
             return photoRepository.saveEditedPhoto(existingId, editState)
         }
 
-        val result = photoRepository.saveCapturedPhoto(
-            originalFile = File(session.capturePath),
-            format = session.format,
-            filter = session.filter,
-            frameStyle = session.frameStyle,
-            caption = session.caption,
-            showDateStamp = currentSettings.showDateStamp,
-            autoExportToGallery = currentSettings.autoSaveToDeviceGallery,
-            presetId = session.presetId
-        )
+        val result = if (session.isTripleShotPrint) {
+            photoRepository.saveTripleShotStrip(
+                panels = session.stripPanels,
+                frameStyle = session.frameStyle,
+                caption = session.caption,
+                showDateStamp = currentSettings.showDateStamp,
+                autoExportToGallery = currentSettings.autoSaveToDeviceGallery
+            )
+        } else {
+            photoRepository.saveCapturedPhoto(
+                originalFile = File(session.capturePath),
+                format = session.format,
+                filter = session.filter,
+                frameStyle = session.frameStyle,
+                caption = session.caption,
+                showDateStamp = currentSettings.showDateStamp,
+                autoExportToGallery = currentSettings.autoSaveToDeviceGallery,
+                presetId = session.presetId,
+                standardAspectRatio = session.standardAspectRatio,
+                capturedInLandscape = session.capturedInLandscape
+            )
+        }
         result.onSuccess { entity ->
             _dynamicIsland.update { it.copy(savedPhotoId = entity.id) }
         }
@@ -549,13 +1045,22 @@ class CameraViewModel(
 
     fun saveAndDismissPrint() {
         if (_dynamicIsland.value.isSavingAction) return
+        val wasBorderlessStandard = _dynamicIsland.value.isBorderlessStandardReveal
         viewModelScope.launch {
             _dynamicIsland.update { it.copy(isSavingAction = true, errorMessage = null) }
             val result = ensureCurrentPrintSaved()
             result.onSuccess {
                 soundAndHaptics.playDevelopComplete()
                 resetIslandToExpanded(discardUnsavedFile = false)
-                _uiState.update { it.copy(statusBanner = "Polaroid print saved to Print Box") }
+                _uiState.update {
+                    it.copy(
+                        statusBanner = if (wasBorderlessStandard) {
+                            "Standard photo saved to Print Box"
+                        } else {
+                            "Polaroid print saved to Print Box"
+                        }
+                    )
+                }
             }.onFailure { err ->
                 _dynamicIsland.update {
                     it.copy(
@@ -612,7 +1117,8 @@ class CameraViewModel(
     fun retakePrint() {
         soundAndHaptics.playButtonTap()
         val session = _dynamicIsland.value
-        val discardFile = session.savedPhotoId == null && session.capturePath.isNotBlank()
+        val discardFile = session.savedPhotoId == null &&
+            (session.capturePath.isNotBlank() || session.stripPanels.isNotEmpty())
         resetIslandToExpanded(discardUnsavedFile = discardFile)
     }
 
@@ -620,37 +1126,233 @@ class CameraViewModel(
         developLoopJob?.cancel()
         developLoopJob = null
         val old = _dynamicIsland.value
-        val oldPath = old.capturePath
+        val pathsToDiscard = if (discardUnsavedFile) {
+            buildSet {
+                if (old.capturePath.isNotBlank()) add(old.capturePath)
+                old.stripPanels.forEach { if (it.originalPath.isNotBlank()) add(it.originalPath) }
+            }
+        } else {
+            emptySet()
+        }
 
+        val currentState = _uiState.value
         _dynamicIsland.value = DynamicIslandSession(
             stage = DynamicIslandStage.EXPANDED,
-            format = _uiState.value.selectedFormat,
-            filter = _uiState.value.selectedFilter,
-            presetId = _uiState.value.selectedPresetId
+            format = currentState.selectedFormat,
+            standardAspectRatio = currentState.standardAspectRatio,
+            filter = currentState.selectedFilter,
+            presetId = currentState.selectedPresetId,
+            stripCaptureMode = currentState.stripCaptureMode,
+            tripleShotCapturedCount = currentState.tripleShotCapturedCount
         )
 
-        if (discardUnsavedFile && oldPath.isNotBlank()) {
+        if (pathsToDiscard.isNotEmpty()) {
             viewModelScope.launch {
-                photoRepository.discardCaptureFile(oldPath)
+                pathsToDiscard.forEach { path ->
+                    photoRepository.discardCaptureFile(path)
+                }
             }
         }
     }
 
-    // --- Camera Hardware Controls ---
+    // --- Camera Hardware Controls & Dual Strip Management ---
 
     fun selectFormat(format: PhotoFormat) {
+        val current = _uiState.value
+        if (format == current.selectedFormat) return
+        if (format != PhotoFormat.VERTICAL_STRIP && current.hasUnfinishedTripleShot) {
+            soundAndHaptics.playButtonTap()
+            _uiState.update {
+                it.copy(pendingStripDiscardAction = PendingStripDiscardAction.SwitchFormat(format))
+            }
+            return
+        }
+        applyFormatChange(format)
+    }
+
+    private fun applyFormatChange(format: PhotoFormat) {
         soundAndHaptics.playButtonTap()
         _uiState.update {
             it.copy(
                 selectedFormat = format,
-                hasFormatBeenManuallyChanged = true
+                hasFormatBeenManuallyChanged = true,
+                pendingStripDiscardAction = null
             )
         }
         _dynamicIsland.update {
-            if (!it.isPrintOverlayActive) it.copy(format = format) else it
+            if (!it.isPrintOverlayActive) {
+                val cur = _uiState.value
+                it.copy(
+                    format = format,
+                    standardAspectRatio = cur.standardAspectRatio,
+                    stripCaptureMode = cur.stripCaptureMode,
+                    tripleShotCapturedCount = cur.tripleShotCapturedCount
+                )
+            } else it
         }
         viewModelScope.launch {
             settingsRepository.setDefaultFormat(format)
+        }
+    }
+
+    /**
+     * Switches the active Standard-mode photographic aspect ratio cleanly and persists it
+     * without altering the active physical lens, active film preset, zoom level, or camera session.
+     */
+    fun selectStandardAspectRatio(ratio: StandardAspectRatio) {
+        val current = _uiState.value
+        if (ratio == current.standardAspectRatio) return
+        soundAndHaptics.playButtonTap()
+        _uiState.update {
+            it.copy(
+                standardAspectRatio = ratio,
+                hasStandardRatioBeenManuallyChanged = true
+            )
+        }
+        _dynamicIsland.update {
+            if (!it.isPrintOverlayActive) {
+                it.copy(standardAspectRatio = ratio)
+            } else it
+        }
+        viewModelScope.launch {
+            settingsRepository.setStandardAspectRatio(ratio)
+        }
+    }
+
+    fun selectStripCaptureMode(mode: StripCaptureMode) {
+        val current = _uiState.value
+        if (mode == current.stripCaptureMode) return
+        if (mode == StripCaptureMode.SINGLE_SHOT && current.hasUnfinishedTripleShot) {
+            soundAndHaptics.playButtonTap()
+            _uiState.update {
+                it.copy(pendingStripDiscardAction = PendingStripDiscardAction.SwitchStripMode(mode))
+            }
+            return
+        }
+        applyStripCaptureModeChange(mode)
+    }
+
+    private fun applyStripCaptureModeChange(mode: StripCaptureMode) {
+        soundAndHaptics.playButtonTap()
+        _uiState.update {
+            it.copy(
+                stripCaptureMode = mode,
+                hasStripModeBeenManuallyChanged = true,
+                activeRetakeSlotIndex = null,
+                pendingStripDiscardAction = null
+            )
+        }
+        _dynamicIsland.update {
+            if (!it.isPrintOverlayActive) {
+                it.copy(
+                    stripCaptureMode = mode,
+                    tripleShotCapturedCount = _uiState.value.tripleShotCapturedCount
+                )
+            } else it
+        }
+        viewModelScope.launch {
+            settingsRepository.setStripCaptureMode(mode)
+        }
+    }
+
+    /**
+     * Retakes the most recently captured Triple Shot slot and removes its temporary file.
+     */
+    fun retakeLastTripleShot() {
+        val current = _uiState.value
+        if (current.isCapturing) return
+        val lastIndex = current.tripleShotSlots.indexOfLast { it != null }
+        if (lastIndex < 0) return
+
+        soundAndHaptics.playButtonTap()
+        val removedPath = current.tripleShotSlots[lastIndex]?.panel?.originalPath
+        val updatedSlots = current.tripleShotSlots.toMutableList().apply {
+            this[lastIndex] = null
+        }
+        val remainingCount = updatedSlots.count { it != null }
+        _uiState.update {
+            it.copy(
+                tripleShotSlots = updatedSlots,
+                activeRetakeSlotIndex = null,
+                statusBanner = "Shot ${lastIndex + 1} cleared — ready to retake"
+            )
+        }
+        _dynamicIsland.update {
+            if (!it.isPrintOverlayActive) it.copy(tripleShotCapturedCount = remainingCount) else it
+        }
+        persistUnfinishedTripleShot(updatedSlots)
+        if (!removedPath.isNullOrBlank()) {
+            viewModelScope.launch { photoRepository.discardCaptureFile(removedPath) }
+        }
+    }
+
+    /**
+     * Toggles targeting a specific captured slot (0, 1, or 2) so the next manual shutter press
+     * replaces only that slot without touching the other captured shots.
+     */
+    fun toggleRetakeTripleShotSlot(slotIndex: Int) {
+        val current = _uiState.value
+        if (slotIndex !in 0..2 || current.isCapturing) return
+        if (current.tripleShotSlots.getOrNull(slotIndex) == null) return
+        soundAndHaptics.playButtonTap()
+        val nextTarget = if (current.activeRetakeSlotIndex == slotIndex) null else slotIndex
+        _uiState.update {
+            it.copy(
+                activeRetakeSlotIndex = nextTarget,
+                statusBanner = if (nextTarget != null) "Next shutter will retake shot ${slotIndex + 1}" else null
+            )
+        }
+    }
+
+    fun requestRestartTripleShot() {
+        val current = _uiState.value
+        if (current.tripleShotCapturedCount == 0 || current.isCapturing) return
+        soundAndHaptics.playButtonTap()
+        _uiState.update { it.copy(pendingStripDiscardAction = PendingStripDiscardAction.RestartStrip) }
+    }
+
+    fun requestCancelTripleShot() {
+        val current = _uiState.value
+        if (current.tripleShotCapturedCount == 0 || current.isCapturing) return
+        soundAndHaptics.playButtonTap()
+        _uiState.update { it.copy(pendingStripDiscardAction = PendingStripDiscardAction.CancelStrip) }
+    }
+
+    fun dismissPendingStripDiscard() {
+        _uiState.update { it.copy(pendingStripDiscardAction = null) }
+    }
+
+    fun confirmPendingStripDiscard() {
+        val current = _uiState.value
+        val pending = current.pendingStripDiscardAction ?: return
+        soundAndHaptics.playButtonTap()
+
+        val tempPaths = current.tripleShotSlots.mapNotNull { it?.panel?.originalPath }
+        val clearedSlots = listOf<TripleShotSlot?>(null, null, null)
+        _uiState.update {
+            it.copy(
+                tripleShotSlots = clearedSlots,
+                activeRetakeSlotIndex = null,
+                pendingStripDiscardAction = null
+            )
+        }
+        _dynamicIsland.update {
+            if (!it.isPrintOverlayActive) it.copy(tripleShotCapturedCount = 0) else it
+        }
+        viewModelScope.launch {
+            settingsRepository.setUnfinishedTripleShotJson("")
+            tempPaths.forEach { path -> photoRepository.discardCaptureFile(path) }
+        }
+
+        when (pending) {
+            is PendingStripDiscardAction.SwitchFormat -> applyFormatChange(pending.targetFormat)
+            is PendingStripDiscardAction.SwitchStripMode -> applyStripCaptureModeChange(pending.targetMode)
+            PendingStripDiscardAction.RestartStrip -> {
+                _uiState.update { it.copy(statusBanner = "Triple Shot strip restarted (0/3)") }
+            }
+            PendingStripDiscardAction.CancelStrip -> {
+                _uiState.update { it.copy(statusBanner = "Unfinished Triple Shot strip discarded") }
+            }
         }
     }
 
@@ -866,6 +1568,14 @@ class CameraViewModel(
             )
 
             hardwareStateStore?.updateActiveLens(resolved)
+            val resolvedFacing = resolved?.facing ?: state.activeFacingKind
+            val zoomRange = profile.zoomRangeForFacing(
+                facing = resolvedFacing,
+                zoomMode = state.zoomMode,
+                restrictedLensIds = restricted
+            )
+            val initialMag = resolved?.opticalMagnification ?: 1f
+            val clampedInitialZoom = initialMag.coerceIn(zoomRange.minZoom, zoomRange.maxZoom)
             state.copy(
                 hardwareProfile = profile,
                 activePhysicalLens = resolved,
@@ -877,11 +1587,15 @@ class CameraViewModel(
                 exposureStepEv = caps?.aeCompensationStepEv ?: 0.5f,
                 exposureIndex = nextManual.exposureIndex,
                 manualControls = nextManual,
-                zoomRatio = 1f,
-                minZoomRatio = 1f,
-                maxZoomRatio = if (resolved?.isVariableOpticalZoom == true) {
-                    (resolved.maxOpticalFocalLengthMm / resolved.minOpticalFocalLengthMm.coerceAtLeast(0.1f)).coerceAtLeast(1f)
-                } else 1f,
+                zoomRatio = clampedInitialZoom,
+                minZoomRatio = zoomRange.minZoom,
+                maxZoomRatio = zoomRange.maxZoom,
+                sensorRelativeZoom = 1f,
+                useLogicalZoom = resolved?.routingMode == com.example.camera.CameraRoutingMode.LOGICAL_ZOOM_RATIO_VERIFIED,
+                activeZoomKind = ActiveZoomKind.OPTICAL,
+                effectiveEquivalentFocalMm = resolved?.equivalentFocalLengthMm,
+                zoomSelectionReason = resolved?.let { "Native optical ${it.summaryTitle}" }.orEmpty(),
+                isZoomDialExpanded = false,
                 cameraUnavailableError = if (resolved != null) null else state.cameraUnavailableError
             )
         }
@@ -889,8 +1603,27 @@ class CameraViewModel(
 
     fun selectPhysicalLens(lens: PhysicalCameraLens) {
         val current = _uiState.value
-        if (current.activePhysicalLens?.id == lens.id || current.isCapturing) return
+        if (current.isCapturing) return
         if (!lens.isVerifiedForSelector || lens.id in current.restrictedLensIds) return
+
+        // If the same lens is already active, just reset digital crop back to 1.0x native optical
+        if (current.activePhysicalLens?.id == lens.id) {
+            if (current.sensorRelativeZoom > 1.01f || current.activeZoomKind != ActiveZoomKind.OPTICAL) {
+                soundAndHaptics.playButtonTap()
+                val nativeZoom = lens.opticalMagnification
+                _uiState.update { state ->
+                    state.copy(
+                        zoomRatio = nativeZoom,
+                        sensorRelativeZoom = 1f,
+                        useLogicalZoom = lens.routingMode == com.example.camera.CameraRoutingMode.LOGICAL_ZOOM_RATIO_VERIFIED,
+                        activeZoomKind = ActiveZoomKind.OPTICAL,
+                        effectiveEquivalentFocalMm = lens.equivalentFocalLengthMm,
+                        zoomSelectionReason = "Native optical ${lens.summaryTitle}"
+                    )
+                }
+            }
+            return
+        }
 
         soundAndHaptics.playButtonTap()
         hardwareStateStore?.updateActiveLens(lens)
@@ -908,16 +1641,28 @@ class CameraViewModel(
                 useMaxResolutionMode = caps.supportsUltraHighResolution && state.manualControls.useMaxResolutionMode,
                 selectedOpticalFocalLengthMm = if (lens.isVariableOpticalZoom) lens.primaryFocalLengthMm else null
             )
+            val zoomRange = state.hardwareProfile?.zoomRangeForFacing(
+                facing = lens.facing,
+                zoomMode = state.zoomMode,
+                restrictedLensIds = state.restrictedLensIds
+            )
+            val nativeMag = lens.opticalMagnification
             state.copy(
                 activePhysicalLens = lens,
                 activeCamera = lens.toLegacyDescriptor(state.hardwareProfile?.isEmulator == true),
                 lensFacing = nextFacing,
                 isSwitchingLens = true,
-                zoomRatio = 1f,
-                minZoomRatio = 1f,
-                maxZoomRatio = if (lens.isVariableOpticalZoom) {
+                zoomRatio = nativeMag,
+                minZoomRatio = zoomRange?.minZoom ?: 1f,
+                maxZoomRatio = zoomRange?.maxZoom ?: if (lens.isVariableOpticalZoom) {
                     (lens.maxOpticalFocalLengthMm / lens.minOpticalFocalLengthMm.coerceAtLeast(0.1f)).coerceAtLeast(1f)
                 } else 1f,
+                sensorRelativeZoom = 1f,
+                useLogicalZoom = lens.routingMode == com.example.camera.CameraRoutingMode.LOGICAL_ZOOM_RATIO_VERIFIED,
+                activeZoomKind = ActiveZoomKind.OPTICAL,
+                effectiveEquivalentFocalMm = lens.equivalentFocalLengthMm,
+                zoomSelectionReason = "Native optical ${lens.summaryTitle}",
+                isZoomDialExpanded = if (lens.facing != state.activeFacingKind) false else state.isZoomDialExpanded,
                 exposureIndex = 0,
                 minExposureIndex = caps.aeCompensationRange.lower,
                 maxExposureIndex = caps.aeCompensationRange.upper,
@@ -927,7 +1672,11 @@ class CameraViewModel(
                     requestedLensId = lens.id,
                     requestedPhysicalId = lens.physicalCameraId,
                     status = lens.verificationStatus,
-                    detailMessage = "Switching to ${lens.summaryTitle}…"
+                    detailMessage = "Switching to ${lens.summaryTitle}…",
+                    requestedZoomRatio = nativeMag,
+                    effectiveZoomRatio = nativeMag,
+                    activeZoomKind = ActiveZoomKind.OPTICAL,
+                    effectiveEquivalentFocalMm = lens.equivalentFocalLengthMm
                 ),
                 cameraUnavailableError = null
             )
@@ -944,20 +1693,40 @@ class CameraViewModel(
         }
     }
 
-    fun onLensStreamReady(lens: PhysicalCameraLens) {
+    fun onLensStreamReady(lens: PhysicalCameraLens, stillSize: Size? = null) {
         hardwareStateStore?.updateActiveLens(lens)
+        val sensorLongOverShort = stillSize
+            ?.takeIf { it.width > 0 && it.height > 0 }
+            ?.let { size ->
+                val longSide = maxOf(size.width, size.height).toFloat()
+                val shortSide = minOf(size.width, size.height).toFloat()
+                (longSide / shortSide).coerceIn(1f, 2.4f)
+            }
         _uiState.update { state ->
+            val updatedSensorRatio = sensorLongOverShort ?: state.activeNativeSensorAspectRatio
             if (state.activePhysicalLens?.id == lens.id) {
-                state.copy(isSwitchingLens = false, cameraUnavailableError = null)
+                state.copy(
+                    isSwitchingLens = false,
+                    cameraUnavailableError = null,
+                    activeNativeSensorAspectRatio = updatedSensorRatio
+                )
             } else {
-                state.copy(isSwitchingLens = false)
+                state.copy(
+                    isSwitchingLens = false,
+                    activeNativeSensorAspectRatio = updatedSensorRatio
+                )
             }
         }
     }
 
     fun onLensVerificationUpdated(verification: LensVerificationState) {
         hardwareStateStore?.updateVerification(verification)
-        _uiState.update { it.copy(verificationState = verification) }
+        _uiState.update { state ->
+            state.copy(
+                verificationState = verification,
+                activeZoomKind = if (state.hardwareProfile != null) verification.activeZoomKind else state.activeZoomKind
+            )
+        }
     }
 
     /**
@@ -1068,7 +1837,10 @@ class CameraViewModel(
             val restricted = current.restrictedLensIds
             val facingOrder = buildList {
                 profile.primaryRearLens?.takeIf { it.id !in restricted }?.let { add(it) }
-                profile.verifiedFrontLenses.firstOrNull { it.id !in restricted }?.let { add(it) }
+                profile.verifiedFrontLenses
+                    .filter { it.id !in restricted }
+                    .minByOrNull { kotlin.math.abs(it.opticalMagnification - 1f) }
+                    ?.let { add(it) }
                 profile.verifiedExternalLenses.firstOrNull { it.id !in restricted }?.let { add(it) }
             }
             if (facingOrder.size > 1) {
@@ -1161,10 +1933,186 @@ class CameraViewModel(
         }
     }
 
+    fun setZoomMode(mode: CameraZoomMode) {
+        soundAndHaptics.playButtonTap()
+        pendingLocalZoomMode = mode
+        hardwareStateStore?.updateZoomMode(mode)
+        _uiState.update { state ->
+            val range = state.hardwareProfile?.zoomRangeForFacing(
+                facing = state.activeFacingKind,
+                zoomMode = mode,
+                restrictedLensIds = state.restrictedLensIds
+            )
+            val nextZoom = if (mode == CameraZoomMode.OPTICAL_ONLY) {
+                state.activePhysicalLens?.opticalMagnification ?: 1f
+            } else if (range != null) {
+                state.zoomRatio.coerceIn(range.minZoom, range.maxZoom)
+            } else {
+                state.zoomRatio
+            }
+            state.copy(
+                zoomMode = mode,
+                minZoomRatio = range?.minZoom ?: state.minZoomRatio,
+                maxZoomRatio = range?.maxZoom ?: state.maxZoomRatio,
+                zoomRatio = nextZoom,
+                sensorRelativeZoom = if (mode == CameraZoomMode.OPTICAL_ONLY) 1f else state.sensorRelativeZoom,
+                activeZoomKind = if (mode == CameraZoomMode.OPTICAL_ONLY) ActiveZoomKind.OPTICAL else state.activeZoomKind,
+                effectiveEquivalentFocalMm = if (mode == CameraZoomMode.OPTICAL_ONLY) {
+                    state.activePhysicalLens?.equivalentFocalLengthMm
+                } else {
+                    state.effectiveEquivalentFocalMm
+                },
+                isZoomDialExpanded = if (mode == CameraZoomMode.OPTICAL_ONLY) false else state.isZoomDialExpanded
+            )
+        }
+        viewModelScope.launch {
+            settingsRepository.setZoomMode(mode)
+        }
+    }
+
+    fun toggleZoomDialExpanded() {
+        if (!_uiState.value.supportsZoom) return
+        soundAndHaptics.playButtonTap()
+        _uiState.update { it.copy(isZoomDialExpanded = !it.isZoomDialExpanded) }
+    }
+
+    fun collapseZoomDial() {
+        if (_uiState.value.isZoomDialExpanded) {
+            _uiState.update { it.copy(isZoomDialExpanded = false) }
+        }
+    }
+
+    /**
+     * Selects a quick-tap zoom stop (native optical lens OR supported digital/hybrid stop).
+     */
+    fun selectZoomStop(stop: ZoomStopOption) {
+        val state = _uiState.value
+        if (state.isCapturing) return
+        val profile = state.hardwareProfile ?: return
+
+        if (stop.nativeLensId != null) {
+            val targetLens = profile.allLenses.firstOrNull { it.id == stop.nativeLensId }
+            if (targetLens != null && targetLens.isVerifiedForSelector && targetLens.id !in state.restrictedLensIds) {
+                selectPhysicalLens(targetLens)
+                return
+            }
+        }
+        selectZoomLevel(targetZoom = stop.magnification, playFeedback = true)
+    }
+
+    /**
+     * Intelligent Optical-First Hybrid Zoom selection for any continuous or tapped magnification.
+     * Automatically selects the highest-detail physical sensor with hysteresis and updates either
+     * the live sensor zoom ratio (no session restart) or switches physical sensors seamlessly
+     * while preserving the active film preset, frame format, and aspect ratio.
+     */
+    fun selectZoomLevel(targetZoom: Float, playFeedback: Boolean = false) {
+        if (!targetZoom.isFinite() || targetZoom <= 0f) return
+        val state = _uiState.value
+        if (state.isCapturing) return
+
+        val profile = state.hardwareProfile
+        if (profile == null) {
+            if (!state.supportsZoom) return
+            _uiState.update { it.copy(zoomRatio = targetZoom.coerceIn(it.minZoomRatio, it.maxZoomRatio)) }
+            return
+        }
+
+        if (state.zoomMode == CameraZoomMode.OPTICAL_ONLY) {
+            val activeLens = state.activePhysicalLens ?: return
+            if (!activeLens.isVariableOpticalZoom) return
+            val minMag = activeLens.opticalMagnification * (activeLens.minOpticalFocalLengthMm / activeLens.primaryFocalLengthMm.coerceAtLeast(0.1f))
+            val ratio = (targetZoom / minMag.coerceAtLeast(0.1f)).coerceAtLeast(1f)
+            updateVariableOpticalFocalLength(activeLens.minOpticalFocalLengthMm * ratio)
+            return
+        }
+
+        val decision = HybridZoomEngine.selectSensorAndZoom(
+            requestedZoom = targetZoom,
+            profile = profile,
+            facing = state.activeFacingKind,
+            zoomMode = state.zoomMode,
+            currentLens = state.activePhysicalLens,
+            currentZoom = state.zoomRatio,
+            sceneTelemetry = state.verificationState.sceneTelemetry,
+            restrictedLensIds = state.restrictedLensIds
+        ) ?: return
+
+        if (playFeedback) soundAndHaptics.playButtonTap()
+        hardwareStateStore?.updateZoomDecision(decision)
+
+        val switchingPhysicalSensor = state.activePhysicalLens?.id != decision.selectedLens.id
+        if (switchingPhysicalSensor) {
+            hardwareStateStore?.updateActiveLens(decision.selectedLens)
+        }
+
+        val range = profile.zoomRangeForFacing(
+            facing = state.activeFacingKind,
+            zoomMode = state.zoomMode,
+            restrictedLensIds = state.restrictedLensIds
+        )
+
+        _uiState.update { cur ->
+            val lens = decision.selectedLens
+            val caps = lens.capabilities
+            val nextManual = if (switchingPhysicalSensor) {
+                ManualCameraControls(
+                    oisEnabled = caps.supportsOis && cur.manualControls.oisEnabled,
+                    captureRawDng = caps.supportsRawDng && cur.manualControls.captureRawDng,
+                    preferHeif = caps.supportsHeif && cur.manualControls.preferHeif,
+                    useMaxResolutionMode = caps.supportsUltraHighResolution && cur.manualControls.useMaxResolutionMode,
+                    selectedOpticalFocalLengthMm = if (lens.isVariableOpticalZoom) lens.primaryFocalLengthMm else null
+                )
+            } else {
+                cur.manualControls
+            }
+
+            cur.copy(
+                activePhysicalLens = lens,
+                activeCamera = lens.toLegacyDescriptor(profile.isEmulator),
+                isSwitchingLens = switchingPhysicalSensor,
+                zoomRatio = decision.effectiveOverallZoom,
+                minZoomRatio = range.minZoom,
+                maxZoomRatio = range.maxZoom,
+                sensorRelativeZoom = decision.sensorRelativeZoom,
+                useLogicalZoom = decision.useLogicalMultiCameraZoom,
+                activeZoomKind = decision.activeZoomKind,
+                effectiveEquivalentFocalMm = decision.effectiveEquivalentFocalMm,
+                zoomSelectionReason = decision.selectionReason,
+                manualControls = nextManual,
+                minExposureIndex = caps.aeCompensationRange.lower,
+                maxExposureIndex = caps.aeCompensationRange.upper,
+                exposureStepEv = caps.aeCompensationStepEv,
+                verificationState = if (switchingPhysicalSensor) {
+                    LensVerificationState(
+                        requestedLensId = lens.id,
+                        requestedPhysicalId = lens.physicalCameraId,
+                        status = lens.verificationStatus,
+                        detailMessage = decision.selectionReason,
+                        requestedZoomRatio = decision.requestedOverallZoom,
+                        effectiveZoomRatio = decision.effectiveOverallZoom,
+                        activeZoomKind = decision.activeZoomKind,
+                        effectiveEquivalentFocalMm = decision.effectiveEquivalentFocalMm,
+                        sceneTelemetry = cur.verificationState.sceneTelemetry,
+                        selectionReason = decision.selectionReason
+                    )
+                } else {
+                    cur.verificationState.copy(
+                        requestedZoomRatio = decision.requestedOverallZoom,
+                        effectiveZoomRatio = decision.effectiveOverallZoom,
+                        activeZoomKind = decision.activeZoomKind,
+                        effectiveEquivalentFocalMm = decision.effectiveEquivalentFocalMm,
+                        selectionReason = decision.selectionReason
+                    )
+                }
+            )
+        }
+    }
+
     fun updateZoomBounds(minZoom: Float, maxZoom: Float, currentZoom: Float) {
         _uiState.update {
             it.copy(
-                minZoomRatio = minZoom.coerceAtLeast(0.5f),
+                minZoomRatio = minZoom.coerceAtLeast(0.25f),
                 maxZoomRatio = maxZoom.coerceAtLeast(1f),
                 zoomRatio = currentZoom.coerceIn(minZoom, maxZoom)
             )
@@ -1173,8 +2121,14 @@ class CameraViewModel(
 
     fun setZoomRatio(zoom: Float) {
         if (!zoom.isFinite()) return
-        // Strict hardware-only optical mode: never digitally zoom fixed-focal physical lenses
-        if (_uiState.value.hardwareProfile != null && _uiState.value.activePhysicalLens?.isVariableOpticalZoom != true) {
+        val state = _uiState.value
+        if (state.hardwareProfile != null) {
+            if (state.zoomMode == CameraZoomMode.OPTICAL_ONLY &&
+                state.activePhysicalLens?.isVariableOpticalZoom != true
+            ) {
+                return
+            }
+            selectZoomLevel(targetZoom = zoom, playFeedback = false)
             return
         }
         _uiState.update {
@@ -1183,18 +2137,29 @@ class CameraViewModel(
     }
 
     /**
-     * Strict Hardware-Only Optical Zoom:
-     * When the universal hardware Camera2 engine is active, pinch scaling is disabled for
-     * fixed-focal lenses and ONLY adjusts optical focal length on genuine variable-optical lenses.
+     * Continuous pinch-to-zoom handler:
+     * - In [CameraZoomMode.SMART_HYBRID]: smoothly scales magnification across native optical
+     *   lenses and hardware-supported digital zoom (for both front & rear cameras).
+     * - In [CameraZoomMode.OPTICAL_ONLY]: strictly disabled for fixed-focal lenses and ONLY
+     *   adjusts optical focal length on genuine variable-optical lenses.
      */
     fun scaleZoomBy(scaleFactor: Float) {
         if (!scaleFactor.isFinite() || scaleFactor <= 0f) return
         val state = _uiState.value
         if (state.hardwareProfile != null) {
-            val activeLens = state.activePhysicalLens ?: return
-            if (!activeLens.isVariableOpticalZoom) return
-            val curFocal = state.manualControls.selectedOpticalFocalLengthMm ?: activeLens.primaryFocalLengthMm
-            updateVariableOpticalFocalLength(curFocal * scaleFactor)
+            if (state.zoomMode == CameraZoomMode.OPTICAL_ONLY) {
+                val activeLens = state.activePhysicalLens ?: return
+                if (!activeLens.isVariableOpticalZoom) return
+                val curFocal = state.manualControls.selectedOpticalFocalLengthMm ?: activeLens.primaryFocalLengthMm
+                updateVariableOpticalFocalLength(curFocal * scaleFactor)
+                return
+            }
+            if (!state.supportsZoom) return
+            val targetZoom = (state.zoomRatio * scaleFactor).coerceIn(
+                state.activeZoomRange.minZoom,
+                state.activeZoomRange.maxZoom
+            )
+            selectZoomLevel(targetZoom = targetZoom, playFeedback = false)
             return
         }
         _uiState.update {
@@ -1227,7 +2192,8 @@ class CameraViewModel(
                 uri = uri,
                 format = _uiState.value.selectedFormat,
                 showDateStamp = settings.value.showDateStamp,
-                presetId = _uiState.value.selectedPresetId
+                presetId = _uiState.value.selectedPresetId,
+                standardAspectRatio = _uiState.value.standardAspectRatio
             )
             _uiState.update { it.copy(isCapturing = false) }
             result.onSuccess { entity ->

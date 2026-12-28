@@ -1,5 +1,7 @@
 package com.example.data.model
 
+import com.example.frame.FrameCustomizationState
+import com.example.frame.SignatureWatermarkConfig
 import com.example.preset.ColorGradingParams
 import com.example.preset.FilmPreset
 import com.example.preset.PresetRegistry
@@ -10,10 +12,13 @@ import java.util.UUID
 enum class CropPreset(val label: String, val ratio: Float?) {
     ORIGINAL("Original", null),
     SQUARE_1_1("1:1", 1f),
+    PORTRAIT_2_3("2:3", 2f / 3f),
+    LANDSCAPE_3_2("3:2", 3f / 2f),
     PORTRAIT_4_5("4:5", 4f / 5f),
     CLASSIC_3_4("3:4", 3f / 4f),
     LANDSCAPE_4_3("4:3", 4f / 3f),
-    TALL_9_16("9:16", 9f / 16f);
+    TALL_9_16("9:16", 9f / 16f),
+    LANDSCAPE_16_9("16:9", 16f / 9f);
 
     companion object {
         fun fromName(name: String?): CropPreset =
@@ -52,6 +57,31 @@ data class TextOverlay(
     val hasPillBackground: Boolean = true
 )
 
+enum class StripCaptureMode(val shortLabel: String, val displayName: String) {
+    SINGLE_SHOT("Single Shot", "Single Shot Strip"),
+    TRIPLE_SHOT("Triple Shot", "Triple Shot Booth");
+
+    companion object {
+        fun fromName(name: String?): StripCaptureMode =
+            entries.firstOrNull { it.name == name } ?: SINGLE_SHOT
+    }
+}
+
+/**
+ * Non-destructive metadata for one independent panel inside a Triple Shot photo strip.
+ * Always references the raw ungraded original JPEG so film presets are applied exactly once.
+ */
+data class StripPanelEditState(
+    val id: String = UUID.randomUUID().toString(),
+    val originalPath: String,
+    val presetId: String = PresetRegistry.defaultCameraPreset.id,
+    val presetIntensity: Float = 1f,
+    val capturedAtMs: Long = System.currentTimeMillis(),
+    val lensLabel: String = ""
+) {
+    fun resolvedPreset(): FilmPreset = PresetRegistry.findByIdIncludingLegacy(presetId)
+}
+
 /**
  * Full immutable snapshot of all editor adjustments, enabling clean Undo/Redo stacks
  * and non-destructive JSON persistence across editing sessions.
@@ -78,15 +108,43 @@ data class PhotoEditState(
     val showDateStamp: Boolean = true,
     val rotationDegrees: Int = 0,    // 0, 90, 180, 270
     val cropPreset: CropPreset = CropPreset.ORIGINAL,
+    val standardAspectRatio: StandardAspectRatio = StandardAspectRatio.DEFAULT,
+    val capturedInLandscape: Boolean? = null,
     val stickers: List<StickerOverlay> = emptyList(),
     val textOverlays: List<TextOverlay> = emptyList(),
-    val brushStrokes: List<BrushStroke> = emptyList()
+    val brushStrokes: List<BrushStroke> = emptyList(),
+    val stripCaptureMode: StripCaptureMode = StripCaptureMode.SINGLE_SHOT,
+    val stripPanels: List<StripPanelEditState> = emptyList(),
+    val frameCustomization: FrameCustomizationState = FrameCustomizationState.DEFAULT,
+    val signatureWatermark: SignatureWatermarkConfig = SignatureWatermarkConfig.DEFAULT
 ) {
+    /**
+     * True when this print is a multi-capture Triple Shot vertical strip with 3 independent panels.
+     */
+    val isTripleShotStrip: Boolean
+        get() = format == PhotoFormat.VERTICAL_STRIP &&
+            stripCaptureMode == StripCaptureMode.TRIPLE_SHOT &&
+            stripPanels.size == 3
+
+    /**
+     * Builds a single-panel [PhotoEditState] for rendering panel [panelIndex] of a Triple Shot strip
+     * using that panel's own independent film preset & intensity, without ever double-applying grading.
+     */
+    fun editStateForStripPanel(panelIndex: Int): PhotoEditState {
+        val panel = stripPanels.getOrNull(panelIndex) ?: return this
+        val panelPreset = panel.resolvedPreset()
+        return copy(
+            filter = panelPreset.legacyFilter,
+            presetId = panelPreset.id,
+            presetIntensity = panel.presetIntensity.coerceIn(0f, 1f)
+        )
+    }
+
     /**
      * Resolves the active [FilmPreset] from [presetId], falling back cleanly to legacy [filter].
      */
     fun resolvedPreset(): FilmPreset =
-        if (presetId.isNotBlank()) PresetRegistry.findById(presetId)
+        if (presetId.isNotBlank()) PresetRegistry.findByIdIncludingLegacy(presetId)
         else PresetRegistry.fromLegacyFilter(filter)
 
     /**
@@ -134,6 +192,10 @@ data class PhotoEditState(
         obj.put("showDateStamp", showDateStamp)
         obj.put("rotationDegrees", rotationDegrees)
         obj.put("cropPreset", cropPreset.name)
+        obj.put("standardAspectRatio", standardAspectRatio.name)
+        if (capturedInLandscape != null) {
+            obj.put("capturedInLandscape", capturedInLandscape)
+        }
 
         val stickersArr = JSONArray()
         stickers.forEach { s ->
@@ -179,10 +241,83 @@ data class PhotoEditState(
             )
         }
         obj.put("brushStrokes", strokesArr)
+        obj.put("stripCaptureMode", stripCaptureMode.name)
+        val panelsArr = JSONArray()
+        stripPanels.forEach { panel ->
+            panelsArr.put(
+                JSONObject()
+                    .put("id", panel.id)
+                    .put("path", panel.originalPath)
+                    .put("presetId", panel.presetId)
+                    .put("intensity", panel.presetIntensity.toDouble())
+                    .put("ts", panel.capturedAtMs)
+                    .put("lens", panel.lensLabel)
+            )
+        }
+        obj.put("stripPanels", panelsArr)
+        obj.put("frameCustomization", frameCustomization.toJsonObject())
+        obj.put("signatureWatermark", signatureWatermark.toJsonObject())
         return obj.toString()
     }
 
     companion object {
+        fun serializeStripPanelsJson(panels: List<StripPanelEditState?>): String {
+            val arr = JSONArray()
+            panels.forEachIndexed { index, panel ->
+                if (panel != null) {
+                    arr.put(
+                        JSONObject()
+                            .put("slot", index)
+                            .put("id", panel.id)
+                            .put("path", panel.originalPath)
+                            .put("presetId", panel.presetId)
+                            .put("intensity", panel.presetIntensity.toDouble())
+                            .put("ts", panel.capturedAtMs)
+                            .put("lens", panel.lensLabel)
+                    )
+                }
+            }
+            return arr.toString()
+        }
+
+        fun parseStripPanelsSlotsJson(json: String?): List<StripPanelEditState?> {
+            val result = MutableList<StripPanelEditState?>(3) { null }
+            if (json.isNullOrBlank()) return result
+            runCatching {
+                val arr = JSONArray(json)
+                for (i in 0 until arr.length()) {
+                    val p = arr.optJSONObject(i) ?: continue
+                    val slot = p.optInt("slot", i)
+                    val path = p.optString("path", "")
+                    if (slot in 0..2 && path.isNotBlank()) {
+                        result[slot] = StripPanelEditState(
+                            id = p.optString("id", UUID.randomUUID().toString()),
+                            originalPath = path,
+                            presetId = p.optString("presetId", PresetRegistry.defaultCameraPreset.id),
+                            presetIntensity = p.optDouble("intensity", 1.0).toFloat().coerceIn(0f, 1f),
+                            capturedAtMs = p.optLong("ts", System.currentTimeMillis()),
+                            lensLabel = p.optString("lens", "")
+                        )
+                    }
+                }
+            }
+            return result
+        }
+
+        fun extractReferencedStripOriginalPaths(json: String?): List<String> {
+            if (json.isNullOrBlank()) return emptyList()
+            return runCatching {
+                val obj = JSONObject(json)
+                val arr = obj.optJSONArray("stripPanels") ?: return emptyList()
+                buildList {
+                    for (i in 0 until arr.length()) {
+                        val path = arr.optJSONObject(i)?.optString("path", "").orEmpty()
+                        if (path.isNotBlank()) add(path)
+                    }
+                }
+            }.getOrDefault(emptyList())
+        }
+
         fun fromJsonOrDefaults(
             json: String?,
             fallbackFilterName: String?,
@@ -190,19 +325,22 @@ data class PhotoEditState(
             fallbackFrameName: String?,
             fallbackCaption: String
         ): PhotoEditState {
-            val fallbackPreset = PresetRegistry.findById(fallbackFilterName)
+            val fallbackPreset = PresetRegistry.findByIdIncludingLegacy(fallbackFilterName)
+            val fallbackStyle = PolaroidFrameStyle.fromName(fallbackFrameName)
             val defaults = PhotoEditState(
                 filter = fallbackPreset.legacyFilter,
                 presetId = fallbackPreset.id,
                 format = PhotoFormat.fromName(fallbackFormatName),
-                frameStyle = PolaroidFrameStyle.fromName(fallbackFrameName),
-                caption = fallbackCaption
+                frameStyle = fallbackStyle,
+                caption = fallbackCaption,
+                frameCustomization = FrameCustomizationState.fromLegacyFrameStyle(fallbackStyle),
+                signatureWatermark = SignatureWatermarkConfig.DEFAULT
             )
             if (json.isNullOrBlank()) return defaults
 
             return runCatching {
                 val obj = JSONObject(json)
-                val parsedPreset = PresetRegistry.findById(obj.optString("presetId", fallbackPreset.id))
+                val parsedPreset = PresetRegistry.findByIdIncludingLegacy(obj.optString("presetId", fallbackPreset.id))
 
                 val stickers = buildList {
                     val arr = obj.optJSONArray("stickers") ?: return@buildList
@@ -268,6 +406,38 @@ data class PhotoEditState(
                     }
                 }
 
+                val stripPanels = buildList {
+                    val arr = obj.optJSONArray("stripPanels") ?: return@buildList
+                    for (i in 0 until arr.length()) {
+                        val p = arr.optJSONObject(i) ?: continue
+                        val path = p.optString("path", "")
+                        if (path.isNotBlank()) {
+                            add(
+                                StripPanelEditState(
+                                    id = p.optString("id", UUID.randomUUID().toString()),
+                                    originalPath = path,
+                                    presetId = p.optString("presetId", parsedPreset.id),
+                                    presetIntensity = p.optDouble("intensity", 1.0).toFloat().coerceIn(0f, 1f),
+                                    capturedAtMs = p.optLong("ts", System.currentTimeMillis()),
+                                    lensLabel = p.optString("lens", "")
+                                )
+                            )
+                        }
+                    }
+                }
+                val parsedStripMode = StripCaptureMode.fromName(
+                    obj.optString("stripCaptureMode", StripCaptureMode.SINGLE_SHOT.name)
+                )
+
+                val parsedFrameStyle = PolaroidFrameStyle.fromName(obj.optString("frameStyle", defaults.frameStyle.name))
+                val parsedFrameCustomization = FrameCustomizationState.fromJsonObject(
+                    obj = obj.optJSONObject("frameCustomization"),
+                    fallbackStyle = parsedFrameStyle
+                )
+                val parsedSignature = SignatureWatermarkConfig.fromJsonObject(
+                    obj = obj.optJSONObject("signatureWatermark")
+                )
+
                 PhotoEditState(
                     filter = parsedPreset.legacyFilter,
                     presetId = parsedPreset.id,
@@ -285,14 +455,26 @@ data class PhotoEditState(
                     vignette = obj.optDouble("vignette", 0.0).toFloat().coerceIn(0f, 1f),
                     sharpness = obj.optDouble("sharpness", 0.0).toFloat().coerceIn(-0.5f, 1f),
                     format = PhotoFormat.fromName(obj.optString("format", defaults.format.name)),
-                    frameStyle = PolaroidFrameStyle.fromName(obj.optString("frameStyle", defaults.frameStyle.name)),
+                    frameStyle = parsedFrameStyle,
                     caption = obj.optString("caption", fallbackCaption),
                     showDateStamp = obj.optBoolean("showDateStamp", true),
                     rotationDegrees = obj.optInt("rotationDegrees", 0),
                     cropPreset = CropPreset.fromName(obj.optString("cropPreset", CropPreset.ORIGINAL.name)),
+                    standardAspectRatio = StandardAspectRatio.fromName(
+                        obj.optString("standardAspectRatio", StandardAspectRatio.DEFAULT.name)
+                    ),
+                    capturedInLandscape = if (obj.has("capturedInLandscape")) {
+                        obj.optBoolean("capturedInLandscape")
+                    } else {
+                        null
+                    },
                     stickers = stickers,
                     textOverlays = textOverlays,
-                    brushStrokes = strokes
+                    brushStrokes = strokes,
+                    stripCaptureMode = parsedStripMode,
+                    stripPanels = stripPanels,
+                    frameCustomization = parsedFrameCustomization,
+                    signatureWatermark = parsedSignature
                 )
             }.getOrDefault(defaults)
         }

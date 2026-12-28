@@ -59,9 +59,9 @@ class RetroGradePresetEngineTest {
     }
 
     @Test
-    fun registryContainsAll41DistinctPresetsWithUniqueIdsAndGrading() {
+    fun registryContainsAll26CuratedPresetsWithUniqueIdsAndGrading() {
         val all = PresetRegistry.allPresets
-        assertEquals("Expected Natural + 20 Reference + 20 Original = 41 presets", 41, all.size)
+        assertEquals("Expected curated library of exactly 26 presets", 26, all.size)
 
         // Unique IDs
         assertEquals(all.size, all.map { it.id }.toSet().size)
@@ -70,26 +70,18 @@ class RetroGradePresetEngineTest {
         assertEquals(FilmPreset.NATURAL_ID, all.first().id)
         assertEquals(ColorGradingParams.IDENTITY, all.first().grading)
 
-        // Every required named preset from reference & original collections exists
+        // Every required curated preset exists in exact display order
         val expectedNames = listOf(
             "Natural",
-            "Kodak Instant Natural", "Kodak Instant Faded",
-            "P600 Natural", "P600 Warm", "P600 Cool", "P600 Faded", "P600 Retro",
-            "SX-70 Classic", "SX-70 Faded",
-            "600 Retro", "600 Monochrome",
-            "Spectra Warm", "Spectra Cool",
-            "Pack 100 Retro", "Instant Monochrome", "Instant Sepia Retro",
-            "Instax Mini Natural", "Instax Mini Faded", "Instax Wide Cool", "Instax Square Warm",
+            "P600 Natural", "P600 Warm", "P600 Cool", "P600 Faded",
+            "SX-70 Classic", "600 Retro", "600 Monochrome", "Spectra Warm",
+            "Instax Mini Natural", "Instant Sepia Retro",
             "Kodak Portra 400", "Kodak Gold 200", "Kodak Ultramax 400",
-            "Fujifilm Superia 400", "Fujifilm C200", "Fujifilm Classic Chrome", "Fuji Nostalgic Negative",
-            "Cinestill 800T", "Vintage 35mm", "90s Film", "70s Analog",
-            "Warm Summer", "Soft Dream", "Golden Hour", "Dusty Memories",
-            "Vintage Flash", "Old Money Film", "Tokyo Nights", "Midnight Blue", "Disposable Camera"
+            "Fujifilm Superia 400", "Fujifilm Classic Chrome", "Fuji Nostalgic Negative", "CineStill 800T",
+            "90s Film", "Soft Dream", "Golden Hour", "Old Money Film", "Disposable Camera",
+            "Vintage Flash", "Tokyo Nights", "Midnight Blue"
         )
-        val actualNames = all.map { it.name }.toSet()
-        expectedNames.forEach { expected ->
-            assertTrue("Missing expected preset: $expected", expected in actualNames)
-        }
+        assertEquals(expectedNames, all.map { it.name })
 
         // Every preset must produce a genuinely distinct ColorGradingParams profile
         val distinctGradings = all.map { it.grading }.toSet()
@@ -346,34 +338,27 @@ class RetroGradePresetEngineTest {
         assertTrue("P600 Faded must have deeper milky fade than P600 Natural", p600Fade.fade > p600Nat.fade + 0.25f)
 
         val sxClassic = PresetRegistry.findById("sx70_classic").grading
-        val sxFaded = PresetRegistry.findById("sx70_faded").grading
-        assertTrue("SX-70 Faded must have deeper fade than SX-70 Classic", sxFaded.fade > sxClassic.fade + 0.2f)
-        assertTrue("SX-70 Faded must be lower contrast than SX-70 Classic", sxFaded.contrast < sxClassic.contrast)
+        val sxFadedLegacy = PresetRegistry.findByIdIncludingLegacy("sx70_faded").grading
+        assertTrue("Legacy SX-70 Faded remains preserved with deeper fade than SX-70 Classic", sxFadedLegacy.fade > sxClassic.fade + 0.2f)
 
         val p600WarmRgb = AnalogGradingEngine.gradeSingleRgb(midGrey.first, midGrey.second, midGrey.third, PresetRegistry.findById("p600_warm").grading)
         val p600CoolRgb = AnalogGradingEngine.gradeSingleRgb(midGrey.first, midGrey.second, midGrey.third, PresetRegistry.findById("p600_cool").grading)
         assertTrue("P600 Warm must push Red-Blue warmer than P600 Cool", (p600WarmRgb.first - p600WarmRgb.third) > (p600CoolRgb.first - p600CoolRgb.third) + 0.05f)
 
         val spectraWarmRgb = AnalogGradingEngine.gradeSingleRgb(midGrey.first, midGrey.second, midGrey.third, PresetRegistry.findById("spectra_warm").grading)
-        val spectraCoolRgb = AnalogGradingEngine.gradeSingleRgb(midGrey.first, midGrey.second, midGrey.third, PresetRegistry.findById("spectra_cool").grading)
-        assertTrue("Spectra Warm must push Red-Blue warmer than Spectra Cool", (spectraWarmRgb.first - spectraWarmRgb.third) > (spectraCoolRgb.first - spectraCoolRgb.third) + 0.08f)
+        val midnightBlueRgb = AnalogGradingEngine.gradeSingleRgb(midGrey.first, midGrey.second, midGrey.third, PresetRegistry.findById("midnight_blue").grading)
+        assertTrue("Spectra Warm must push Red-Blue warmer than Midnight Blue", (spectraWarmRgb.first - spectraWarmRgb.third) > (midnightBlueRgb.first - midnightBlueRgb.third) + 0.08f)
 
         val mono600 = PresetRegistry.findById("p600_monochrome").grading
-        val monoInst = PresetRegistry.findById("instant_monochrome").grading
         val mono600Rgb = AnalogGradingEngine.gradeSingleRgb(warmSample.first, warmSample.second, warmSample.third, mono600)
-        val monoInstRgb = AnalogGradingEngine.gradeSingleRgb(warmSample.first, warmSample.second, warmSample.third, monoInst)
         assertEquals("600 Monochrome must produce neutral grayscale R==G", mono600Rgb.first, mono600Rgb.second, 0.001f)
         assertEquals("600 Monochrome must produce neutral grayscale G==B", mono600Rgb.second, mono600Rgb.third, 0.001f)
-        assertEquals("Instant Monochrome must produce neutral grayscale R==G", monoInstRgb.first, monoInstRgb.second, 0.001f)
-        assertEquals("Instant Monochrome must produce neutral grayscale G==B", monoInstRgb.second, monoInstRgb.third, 0.001f)
-        assertTrue("600 Monochrome must have heavier grain and fade than Instant Monochrome", mono600.grain > monoInst.grain && mono600.fade > monoInst.fade)
 
         val sepiaRgb = AnalogGradingEngine.gradeSingleRgb(midGrey.first, midGrey.second, midGrey.third, PresetRegistry.findById("instant_sepia_retro").grading)
-        assertTrue("Instant Sepia Retro must produce warm amber R > G > B", sepiaRgb.first > sepiaRgb.second && sepiaRgb.second > sepiaRgb.third)
+        assertTrue("Instant Sepia Retro must produce authentic warm brown R > G > B", sepiaRgb.first > sepiaRgb.second && sepiaRgb.second > sepiaRgb.third)
 
         val instaxNat = PresetRegistry.findById("instax_mini_natural").grading
-        val instaxFade = PresetRegistry.findById("instax_mini_faded").grading
-        assertTrue("Instax Mini Natural must be cleaner/less faded than Instax Mini Faded", instaxNat.fade < instaxFade.fade - 0.3f)
+        assertTrue("Instax Mini Natural must stay clean and crisp with low fade", instaxNat.fade < 0.12f)
     }
 
     @Test

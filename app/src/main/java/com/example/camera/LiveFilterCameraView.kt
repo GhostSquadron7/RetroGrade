@@ -189,10 +189,27 @@ class LiveFilterCameraView @JvmOverloads constructor(
         }
     }
 
+    /** True while GPU rendering, shader uniforms, and transition animations are suspended for background. */
+    val isGpuPaused: Boolean get() = isPaused
+
+    /** True while a live preview Surface is allocated on this TextureView. */
+    val hasActivePreviewSurface: Boolean get() = activeSurface?.isValid == true
+
     fun onPause() {
         runOnUiThread {
             isPaused = true
             stopGradingAnimation()
+            pendingCamera2Target = null
+            pendingSurfaceRequest?.willNotProvideSurface()
+            pendingSurfaceRequest = null
+            activeSurface?.release()
+            activeSurface = null
+            activeSurfaceSource = null
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                setRenderEffect(null)
+            } else {
+                setLayerType(LAYER_TYPE_NONE, null)
+            }
         }
     }
 
@@ -442,6 +459,7 @@ class LiveFilterCameraView @JvmOverloads constructor(
     }
 
     private fun applyVisualEffect() {
+        if (isPaused) return
         val g = currentGrading
         val neutralNorm = abs(sensorNormR - 1f) < 0.002f &&
             abs(sensorNormG - 1f) < 0.002f &&

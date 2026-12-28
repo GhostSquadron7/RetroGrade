@@ -6,12 +6,10 @@ import android.graphics.Color as AndroidColor
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
-import android.view.WindowManager
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
-import androidx.core.view.WindowCompat
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
@@ -27,6 +25,7 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.navigation.NavType
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
+import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import androidx.navigation.navArgument
 import com.example.data.local.UserSettings
@@ -46,6 +45,8 @@ import com.example.ui.screens.OnboardingScreen
 import com.example.ui.settings.CameraHardwareDiagnosticsScreen
 import com.example.ui.settings.PrivacyPolicyScreen
 import com.example.ui.settings.SettingsScreen
+import com.example.ui.system.ImmersiveFullscreenController
+import com.example.ui.system.RestoreImmersiveFullscreenEffect
 import com.example.ui.theme.SnaporaTheme
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
@@ -84,13 +85,7 @@ class MainActivity : ComponentActivity() {
                 darkScrim = AndroidColor.TRANSPARENT
             )
         )
-        enforceLightSystemChrome()
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-            window.attributes = window.attributes.apply {
-                layoutInDisplayCutoutMode =
-                    WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
-            }
-        }
+        ImmersiveFullscreenController.configureImmersiveWindow(window)
         appContainer = (application as? SnaporaApplication)?.appContainer
             ?: AppContainer(applicationContext)
 
@@ -101,20 +96,20 @@ class MainActivity : ComponentActivity() {
 
     override fun onResume() {
         super.onResume()
-        enforceLightSystemChrome()
+        ImmersiveFullscreenController.applyImmersiveMode(window)
     }
 
     override fun onWindowFocusChanged(hasFocus: Boolean) {
         super.onWindowFocusChanged(hasFocus)
         if (hasFocus) {
-            enforceLightSystemChrome()
+            ImmersiveFullscreenController.applyImmersiveMode(window)
         }
     }
 
     override fun onConfigurationChanged(newConfig: Configuration) {
         super.onConfigurationChanged(newConfig)
         enforcePermanentLightNightMode()
-        enforceLightSystemChrome()
+        ImmersiveFullscreenController.applyImmersiveMode(window)
     }
 
     private fun enforcePermanentLightNightMode() {
@@ -123,16 +118,6 @@ class MainActivity : ComponentActivity() {
                 getSystemService(UiModeManager::class.java)
                     ?.setApplicationNightMode(UiModeManager.MODE_NIGHT_NO)
             }
-        }
-    }
-
-    private fun enforceLightSystemChrome() {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            window.decorView.isForceDarkAllowed = false
-        }
-        WindowCompat.getInsetsController(window, window.decorView).apply {
-            isAppearanceLightStatusBars = true
-            isAppearanceLightNavigationBars = true
         }
     }
 }
@@ -170,6 +155,11 @@ fun SnaporaApp(appContainer: AppContainer) {
             val startRoute = initialStartRoute
             if (startRoute != null) {
                 val navController = rememberNavController()
+                val navBackStackEntry by navController.currentBackStackEntryAsState()
+                val currentRoute = navBackStackEntry?.destination?.route
+
+                // Restore true immersive fullscreen whenever returning to Camera or switching screens
+                RestoreImmersiveFullscreenEffect(currentRoute, showSplash)
 
                 NavHost(
                     navController = navController,
@@ -276,6 +266,8 @@ fun SnaporaApp(appContainer: AppContainer) {
                         EditorScreen(
                             viewModel = editorViewModel,
                             presetThumbnailCache = appContainer.presetThumbnailCache,
+                            frameRenderer = appContainer.imageProcessor.frameRenderer,
+                            frameThumbnailCache = appContainer.frameThumbnailCache,
                             onBack = { navController.popBackStack() },
                             onSaved = {
                                 val cameFromDetail = navController.previousBackStackEntry

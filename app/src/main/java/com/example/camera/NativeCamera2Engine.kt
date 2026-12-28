@@ -68,6 +68,7 @@ class NativeCamera2Engine(
     companion object {
         private const val TAG = "RetroGradeCamera2"
         private const val CAPTURE_TIMEOUT_MS = 8_000L
+        private const val BACKGROUND_CAPTURE_GRACE_MS = 1_500L
     }
 
     private val appContext = context.applicationContext
@@ -87,16 +88,38 @@ class NativeCamera2Engine(
     private var currentLens: PhysicalCameraLens? = null
     private var currentCharacteristics: CameraCharacteristics? = null
     private var currentActiveArraySize: Rect? = null
+    private var currentSensorOrientation: Int = 90
+    private var currentIsFrontFacing: Boolean = false
+    private var currentStillSize: Size? = null
     private var currentManualControls: ManualCameraControls = ManualCameraControls()
     private var currentFlashEnabled: Boolean = false
     private var currentPerformanceProfile: EffectivePerformanceProfile = EffectivePerformanceProfile.BALANCED
     private var currentCallbacks: NativeCamera2Callbacks? = null
     private var lastVerificationState: LensVerificationState = LensVerificationState()
+    private var currentZoomMode: CameraZoomMode = CameraZoomMode.SMART_HYBRID
+    private var currentRequestedOverallZoom: Float = 1f
+    private var currentSensorRelativeZoom: Float = 1f
+    private var currentUseLogicalZoom: Boolean = false
+    private var currentZoomSelectionReason: String = ""
+    private var currentActiveCropRect: Rect? = null
 
     private val openGeneration = AtomicInteger(0)
     private val isReleased = AtomicBoolean(false)
     private val isCaptureInFlight = AtomicBoolean(false)
+    private val pendingBackgroundTeardown = AtomicBoolean(false)
     private var frameCounter = 0
+
+    /** True while a CameraDevice or CaptureSession is open. */
+    val isCameraActive: Boolean
+        get() = cameraDevice != null || captureSession != null
+
+    /** True while the dedicated Camera2 HandlerThread is alive. */
+    val isCameraThreadAlive: Boolean
+        get() = cameraThread?.isAlive == true
+
+    /** True while a still image capture is actively finalizing to disk. */
+    val hasInFlightCapture: Boolean
+        get() = isCaptureInFlight.get()
 
     // Pending still capture coordination
     private var pendingCaptureFile: File? = null
@@ -112,6 +135,15 @@ class NativeCamera2Engine(
         if (isCaptureInFlight.get()) {
             runCatching { Log.w(TAG, "Still capture timed out after ${CAPTURE_TIMEOUT_MS}ms; aborting pending capture.") }
             abortPendingCapture("Photo capture timed out. Please try again.")
+            if (pendingBackgroundTeardown.getAndSet(false)) {
+                shutdownCameraAndThreadInternal()
+            }
+        }
+    }
+    private val backgroundGraceRunnable = Runnable {
+        if (pendingBackgroundTeardown.getAndSet(false)) {
+            runCatching { Log.w(TAG, "Background capture grace window elapsed; forcing full camera teardown.") }
+            shutdownCameraAndThreadInternal()
         }
     }
 
@@ -138,9 +170,15 @@ class NativeCamera2Engine(
         performanceProfile: EffectivePerformanceProfile,
         manualControls: ManualCameraControls,
         flashEnabled: Boolean,
-        callbacks: NativeCamera2Callbacks
+        callbacks: NativeCamera2Callbacks,
+        zoomMode: CameraZoomMode = CameraZoomMode.SMART_HYBRID,
+        requestedOverallZoom: Float = lens.opticalMagnification,
+        sensorRelativeZoom: Float = 1f,
+        useLogicalZoom: Boolean = lens.routingMode == CameraRoutingMode.LOGICAL_ZOOM_RATIO_VERIFIED,
+        zoomSelectionReason: String = ""
     ) {
         if (isReleased.get()) return
+        pendingBackgroundTeardown.set(false)
         val manager = cameraManager ?: run {
             postMain { callbacks.onCameraError("Camera2 service unavailable on this device.") }
             return
@@ -148,6 +186,7 @@ class NativeCamera2Engine(
 
         val generation = openGeneration.incrementAndGet()
         val handler = ensureCameraThread()
+        handler.removeCallbacks(backgroundGraceRunnable)
 
         handler.post {
             if (generation != openGeneration.get() || isReleased.get()) return@post
@@ -156,6 +195,12 @@ class NativeCamera2Engine(
             currentManualControls = manualControls
             currentFlashEnabled = flashEnabled
             currentPerformanceProfile = performanceProfile
+            currentZoomMode = zoomMode
+            currentRequestedOverallZoom = requestedOverallZoom
+            currentSensorRelativeZoom = sensorRelativeZoom
+            currentUseLogicalZoom = useLogicalZoom
+            currentZoomSelectionReason = zoomSelectionReason
+            currentActiveCropRect = null
             frameCounter = 0
             postMain { callbacks.onLensOpening(lens) }
 
@@ -173,6 +218,17 @@ class NativeCamera2Engine(
 
             currentCharacteristics = physChars
             currentActiveArraySize = physChars.get(CameraCharacteristics.SENSOR_INFO_ACTIVE_ARRAY_SIZE)
+            val resolvedSensorOrientation = physChars.get(CameraCharacteristics.SENSOR_ORIENTATION)
+                ?: openChars.get(CameraCharacteristics.SENSOR_ORIENTATION)
+                ?: lens.sensorOrientation
+            val resolvedLensFacing = physChars.get(CameraCharacteristics.LENS_FACING)
+                ?: openChars.get(CameraCharacteristics.LENS_FACING)
+            currentSensorOrientation = resolvedSensorOrientation
+            currentIsFrontFacing = if (resolvedLensFacing != null) {
+                resolvedLensFacing == CameraCharacteristics.LENS_FACING_FRONT
+            } else {
+                lens.facing == CameraFacingKind.FRONT
+            }
 
             val physStreamMap = physChars.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP)
             val openStreamMap = openChars.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP)
@@ -204,14 +260,15 @@ class NativeCamera2Engine(
                 ImageFormat.JPEG
             }
             val stillSize = DeviceCompatibilityLayer.selectMaxStillCaptureSize(stillChoices) ?: Size(1920, 1440)
+            currentStillSize = stillSize
             val streamMap = physStreamMap ?: openStreamMap
 
             runCatching {
                 Log.i(
                     TAG,
                     "Opening lens=${lens.summaryTitle} openId=${lens.openCameraId} physId=${lens.physicalCameraId} " +
-                        "routing=${lens.routingMode} preview=${previewSize.width}x${previewSize.height} " +
-                        "still=${stillSize.width}x${stillSize.height}"
+                        "routing=${lens.routingMode} sensorOrient=$resolvedSensorOrientation front=$currentIsFrontFacing " +
+                        "preview=${previewSize.width}x${previewSize.height} still=${stillSize.width}x${stillSize.height}"
                 )
             }
 
@@ -237,7 +294,7 @@ class NativeCamera2Engine(
             liveView.attachCamera2Target(
                 bufferWidth = previewSize.width,
                 bufferHeight = previewSize.height,
-                sensorOrientation = lens.sensorOrientation,
+                sensorOrientation = resolvedSensorOrientation,
                 displayRotation = displayRotation
             ) { previewSurface ->
                 handler.post {
@@ -529,21 +586,34 @@ class NativeCamera2Engine(
     ) {
         val caps = lens.capabilities
 
-        // 1. Hardware-only optical zoom policy:
-        //    - NEVER apply digital zoom on DIRECT_PHYSICAL or LOGICAL_PHYSICAL_STREAM lenses!
-        //    - Only apply CONTROL_ZOOM_RATIO on LOGICAL_ZOOM_RATIO_VERIFIED lenses (strictly at their native optical ratio).
-        //    - Only apply LENS_FOCAL_LENGTH on genuine VARIABLE_OPTICAL_ZOOM lenses.
-        if (lens.routingMode == CameraRoutingMode.LOGICAL_ZOOM_RATIO_VERIFIED &&
-            Build.VERSION.SDK_INT >= Build.VERSION_CODES.R
-        ) {
-            lens.logicalZoomRatioTarget?.let { opticalRatio ->
-                builder.set(CaptureRequest.CONTROL_ZOOM_RATIO, opticalRatio)
+        // 1. Intelligent Optical-First Hybrid Zoom (mutually exclusive CONTROL_ZOOM_RATIO vs SCALER_CROP_REGION)
+        //    Guarantees Preview and Still Capture receive identical magnification without ever double-zooming!
+        val zoomPlan = HybridZoomEngine.buildZoomControlPlan(
+            lens = lens,
+            requestedOverallZoom = currentRequestedOverallZoom,
+            sensorRelativeZoom = currentSensorRelativeZoom,
+            useLogicalMultiCameraZoom = currentUseLogicalZoom,
+            zoomMode = currentZoomMode,
+            activeArraySize = currentActiveArraySize
+        )
+        when (zoomPlan) {
+            is ZoomControlPlan.ControlZoomRatio -> {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                    builder.set(CaptureRequest.CONTROL_ZOOM_RATIO, zoomPlan.ratio)
+                }
+                currentActiveCropRect = currentActiveArraySize
             }
-        } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && caps.supportsLogicalZoomRatio) {
-            // Explicitly pin zoom ratio to 1.0x native optical sensor field of view
-            val range = caps.logicalZoomRatioRange
-            if (range != null && 1f in range.lower..range.upper) {
-                builder.set(CaptureRequest.CONTROL_ZOOM_RATIO, 1f)
+            is ZoomControlPlan.ScalerCropRegion -> {
+                builder.set(CaptureRequest.SCALER_CROP_REGION, zoomPlan.cropRect)
+                currentActiveCropRect = zoomPlan.cropRect
+            }
+            ZoomControlPlan.NativeUnzoomed -> {
+                currentActiveArraySize?.let { fullRect ->
+                    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R || !caps.supportsLogicalZoomRatio) {
+                        builder.set(CaptureRequest.SCALER_CROP_REGION, fullRect)
+                    }
+                    currentActiveCropRect = fullRect
+                }
             }
         }
 
@@ -643,7 +713,12 @@ class NativeCamera2Engine(
                 val verification = PhysicalCameraVerifier.verifyCaptureResult(
                     requestedLens = lens,
                     result = result,
-                    activeArraySize = currentActiveArraySize
+                    activeArraySize = currentActiveArraySize,
+                    zoomMode = currentZoomMode,
+                    requestedOverallZoom = currentRequestedOverallZoom,
+                    sensorRelativeZoom = currentSensorRelativeZoom,
+                    useLogicalZoom = currentUseLogicalZoom,
+                    selectionReason = currentZoomSelectionReason
                 )
                 if (verification != lastVerificationState) {
                     lastVerificationState = verification
@@ -652,8 +727,8 @@ class NativeCamera2Engine(
                             TAG,
                             "Verification update | reqPhysId=${verification.requestedPhysicalId} " +
                                 "activePhysId=${verification.activePhysicalId} focal=${verification.reportedFocalLengthMm} " +
-                                "crop=${verification.reportedCropRatio} verified=${verification.isVerifiedActive} " +
-                                "fallback=${verification.silentFallbackDetected} detail=${verification.detailMessage}"
+                                "zoom=${verification.effectiveZoomRatio} kind=${verification.activeZoomKind} " +
+                                "verified=${verification.isVerifiedActive} detail=${verification.detailMessage}"
                         )
                     }
                     postMain { currentCallbacks?.onVerificationUpdated(verification) }
@@ -680,7 +755,34 @@ class NativeCamera2Engine(
     }
 
     /**
-     * Hardware tap-to-focus & AE metering mapped directly to SENSOR_INFO_ACTIVE_ARRAY_SIZE.
+     * Live-updates hybrid/digital zoom ratio on the currently open physical or logical sensor
+     * without recreating the CameraCaptureSession, keeping preview FPS smooth and responsive.
+     */
+    fun updateZoom(
+        zoomMode: CameraZoomMode,
+        requestedOverallZoom: Float,
+        sensorRelativeZoom: Float,
+        useLogicalZoom: Boolean,
+        selectionReason: String = ""
+    ) {
+        val handler = cameraHandler ?: return
+        handler.post {
+            currentZoomMode = zoomMode
+            currentRequestedOverallZoom = requestedOverallZoom
+            currentSensorRelativeZoom = sensorRelativeZoom
+            currentUseLogicalZoom = useLogicalZoom
+            currentZoomSelectionReason = selectionReason
+            val session = captureSession ?: return@post
+            val device = cameraDevice ?: return@post
+            val lens = currentLens ?: return@post
+            val surface = activePreviewSurface ?: return@post
+            startRepeatingPreview(session, device, lens, surface)
+        }
+    }
+
+    /**
+     * Hardware tap-to-focus & AE metering mapped directly inside the active sensor crop region
+     * so focus coordinates stay accurate across both native optical and digital/hybrid zoom.
      */
     fun triggerTapToFocus(normalizedX: Float, normalizedY: Float) {
         val handler = cameraHandler ?: return
@@ -689,21 +791,21 @@ class NativeCamera2Engine(
             val device = cameraDevice ?: return@post
             val lens = currentLens ?: return@post
             val surface = activePreviewSurface ?: return@post
-            val activeArray = currentActiveArraySize ?: return@post
+            val activeBounds = currentActiveCropRect ?: currentActiveArraySize ?: return@post
             if (!lens.capabilities.supportsTapToFocus) return@post
 
             val nx = normalizedX.coerceIn(0.05f, 0.95f)
             val ny = normalizedY.coerceIn(0.05f, 0.95f)
-            val cx = (activeArray.left + nx * activeArray.width()).toInt()
-            val cy = (activeArray.top + ny * activeArray.height()).toInt()
-            val halfW = (activeArray.width() * 0.08f).toInt().coerceAtLeast(32)
-            val halfH = (activeArray.height() * 0.08f).toInt().coerceAtLeast(32)
+            val cx = (activeBounds.left + nx * activeBounds.width()).toInt()
+            val cy = (activeBounds.top + ny * activeBounds.height()).toInt()
+            val halfW = (activeBounds.width() * 0.08f).toInt().coerceAtLeast(32)
+            val halfH = (activeBounds.height() * 0.08f).toInt().coerceAtLeast(32)
 
             val meterRect = Rect(
-                (cx - halfW).coerceIn(activeArray.left, activeArray.right - 1),
-                (cy - halfH).coerceIn(activeArray.top, activeArray.bottom - 1),
-                (cx + halfW).coerceIn(activeArray.left + 1, activeArray.right),
-                (cy + halfH).coerceIn(activeArray.top + 1, activeArray.bottom)
+                (cx - halfW).coerceIn(activeBounds.left, activeBounds.right - 1),
+                (cy - halfH).coerceIn(activeBounds.top, activeBounds.bottom - 1),
+                (cx + halfW).coerceIn(activeBounds.left + 1, activeBounds.right),
+                (cy + halfH).coerceIn(activeBounds.top + 1, activeBounds.bottom)
             )
             val metering = arrayOf(MeteringRectangle(meterRect, MeteringRectangle.METERING_WEIGHT_MAX - 1))
 
@@ -732,6 +834,7 @@ class NativeCamera2Engine(
         flashEnabled: Boolean,
         mirrorHorizontal: Boolean,
         displayRotation: Int,
+        deviceOrientationDegrees: Int? = null,
         onSuccess: (NativeCaptureOutcome) -> Unit,
         onError: (String) -> Unit
     ) {
@@ -759,11 +862,19 @@ class NativeCamera2Engine(
             pendingCaptureFile = outputFile
             pendingRawFile = if (rawImageReader != null && rawDngFile != null) rawDngFile else null
             pendingMirrorHorizontal = mirrorHorizontal
-            pendingJpegRotation = OpticalCalibrationMath.computeJpegRotationDegrees(
-                sensorOrientation = lens.sensorOrientation,
-                displayRotation = displayRotation,
-                isFrontFacing = lens.facing == CameraFacingKind.FRONT
-            )
+            pendingJpegRotation = if (deviceOrientationDegrees != null) {
+                com.example.imaging.ImageOrientationNormalizer.computeJpegOrientationFromDeviceDegrees(
+                    sensorOrientation = currentSensorOrientation,
+                    deviceCwDegrees = deviceOrientationDegrees,
+                    isFrontFacing = currentIsFrontFacing
+                )
+            } else {
+                com.example.imaging.ImageOrientationNormalizer.computeJpegOrientationFromSurfaceRotation(
+                    sensorOrientation = currentSensorOrientation,
+                    surfaceRotation = displayRotation,
+                    isFrontFacing = currentIsFrontFacing
+                )
+            }
             pendingCaptureResult = null
             pendingStillBytes = null
             pendingRawImage?.close()
@@ -844,17 +955,25 @@ class NativeCamera2Engine(
             val verification = PhysicalCameraVerifier.verifyCaptureResult(
                 requestedLens = lens,
                 result = result,
-                activeArraySize = currentActiveArraySize
+                activeArraySize = currentActiveArraySize,
+                zoomMode = currentZoomMode,
+                requestedOverallZoom = currentRequestedOverallZoom,
+                sensorRelativeZoom = currentSensorRelativeZoom,
+                useLogicalZoom = currentUseLogicalZoom,
+                selectionReason = currentZoomSelectionReason
             )
             lastVerificationState = verification
 
+            val rawPixelDimensions = com.example.imaging.ImageOrientationNormalizer.readRawImageDimensions(bytes)
             PhysicalCameraVerifier.stampVerifiedExif(
                 file = outFile,
                 lens = lens,
                 captureResult = result,
                 jpegRotationDegrees = pendingJpegRotation,
                 mirrorHorizontal = pendingMirrorHorizontal,
-                verificationState = verification
+                verificationState = verification,
+                sensorBufferSize = currentStillSize,
+                rawPixelDimensions = rawPixelDimensions
             )
 
             var savedRawFile: File? = null
@@ -887,11 +1006,17 @@ class NativeCamera2Engine(
                     )
                 )
             }
+            if (pendingBackgroundTeardown.getAndSet(false)) {
+                shutdownCameraAndThreadInternal()
+            }
         } catch (e: Exception) {
             rawImg?.close()
             outFile.delete()
             isCaptureInFlight.set(false)
             postMain { onError?.invoke("Failed to write captured photo: ${e.localizedMessage ?: "I/O error"}") }
+            if (pendingBackgroundTeardown.getAndSet(false)) {
+                shutdownCameraAndThreadInternal()
+            }
         }
     }
 
@@ -913,7 +1038,7 @@ class NativeCamera2Engine(
     }
 
     /**
-     * Closes the active camera stream cleanly (e.g., on lifecycle ON_PAUSE or lens teardown)
+     * Closes the active camera stream cleanly (e.g., lens switch or permission loss)
      * without killing the reusable background thread.
      */
     fun closeCamera() {
@@ -922,6 +1047,41 @@ class NativeCamera2Engine(
         handler.post {
             closeCameraInternal()
         }
+    }
+
+    /**
+     * Strict background battery-preservation teardown called on ON_PAUSE / ON_STOP / screen lock:
+     * - Immediately stops repeating camera preview to halt sensor/ISP power draw at once.
+     * - If an essential still capture is actively finalizing to disk, allows a brief bounded grace
+     *   window so the photograph is never lost, then immediately closes hardware and quits the thread.
+     * - Otherwise immediately closes CameraDevice, CaptureSession, ImageReaders, and quits the
+     *   Camera2 HandlerThread so ZERO background threads or camera sensors remain active.
+     */
+    fun suspendForBackground() {
+        openGeneration.incrementAndGet()
+        val handler = cameraHandler ?: return
+        handler.post {
+            runCatching { captureSession?.stopRepeating() }
+            if (isCaptureInFlight.get()) {
+                pendingBackgroundTeardown.set(true)
+                handler.removeCallbacks(backgroundGraceRunnable)
+                handler.postDelayed(backgroundGraceRunnable, BACKGROUND_CAPTURE_GRACE_MS)
+            } else {
+                pendingBackgroundTeardown.set(false)
+                shutdownCameraAndThreadInternal()
+            }
+        }
+    }
+
+    private fun shutdownCameraAndThreadInternal() {
+        cameraHandler?.removeCallbacks(backgroundGraceRunnable)
+        closeCameraInternal()
+        val thread = cameraThread
+        cameraHandler = null
+        cameraThread = null
+        cameraExecutor = null
+        activePreviewSurface = null
+        runCatching { thread?.quitSafely() }
     }
 
     private fun closeCameraInternal() {
@@ -939,6 +1099,7 @@ class NativeCamera2Engine(
         rawImageReader = null
 
         cameraHandler?.removeCallbacks(captureTimeoutRunnable)
+        cameraHandler?.removeCallbacks(backgroundGraceRunnable)
         pendingRawImage?.close()
         pendingRawImage = null
         val interruptedOnError = pendingOnError
@@ -963,20 +1124,21 @@ class NativeCamera2Engine(
      */
     fun release() {
         if (!isReleased.compareAndSet(false, true)) return
+        pendingBackgroundTeardown.set(false)
         openGeneration.incrementAndGet()
         val handler = cameraHandler
         val thread = cameraThread
         if (handler != null) {
             handler.post {
-                closeCameraInternal()
-                thread?.quitSafely()
+                shutdownCameraAndThreadInternal()
             }
         } else {
-            thread?.quitSafely()
+            runCatching { thread?.quitSafely() }
         }
         cameraHandler = null
         cameraThread = null
         cameraExecutor = null
+        currentCallbacks = null
     }
 
     private fun postMain(block: () -> Unit) {

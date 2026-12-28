@@ -1,5 +1,9 @@
 package com.example.ui.editor
 
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectTapGestures
@@ -17,9 +21,9 @@ import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import com.example.ui.system.immersiveSafeAreaPadding
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -27,15 +31,19 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.Redo
 import androidx.compose.material.icons.automirrored.filled.Undo
+import androidx.compose.material.icons.filled.ArrowDownward
+import androidx.compose.material.icons.filled.ArrowUpward
 import androidx.compose.material.icons.filled.Brush
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Compare
 import androidx.compose.material.icons.filled.CropRotate
 import androidx.compose.material.icons.filled.EmojiEmotions
 import androidx.compose.material.icons.filled.FilterVintage
+import androidx.compose.material.icons.filled.PhotoLibrary
 import androidx.compose.material.icons.filled.PhotoSizeSelectActual
 import androidx.compose.material.icons.filled.TextFields
 import androidx.compose.material.icons.filled.Tune
+import androidx.compose.material.icons.filled.Verified
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -66,6 +74,8 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.R
+import com.example.frame.FrameThumbnailCache
+import com.example.frame.PrintFrameRenderer
 import com.example.imaging.PresetThumbnailCache
 import com.example.ui.components.PresetBrowserBottomSheet
 import com.example.ui.theme.TerracottaCoral
@@ -74,6 +84,8 @@ import com.example.ui.theme.TerracottaCoral
 fun EditorScreen(
     viewModel: EditorViewModel,
     presetThumbnailCache: PresetThumbnailCache,
+    frameRenderer: PrintFrameRenderer? = null,
+    frameThumbnailCache: FrameThumbnailCache? = null,
     onBack: () -> Unit,
     onSaved: () -> Unit
 ) {
@@ -82,6 +94,17 @@ fun EditorScreen(
     val performanceConfig by viewModel.performanceConfig.collectAsStateWithLifecycle()
     val snackbarHostState = remember { SnackbarHostState() }
     var showPresetBrowser by remember { mutableStateOf(false) }
+    var pendingReplacePanelIndex by remember { mutableStateOf<Int?>(null) }
+
+    val replacePanelPickerLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.PickVisualMedia()
+    ) { uri ->
+        val idx = pendingReplacePanelIndex
+        pendingReplacePanelIndex = null
+        if (uri != null && idx != null) {
+            viewModel.replaceStripPanelFromUri(idx, uri)
+        }
+    }
 
     val thumbSourceKey = remember(uiState.photo?.id, uiState.photo?.updatedAt) {
         "editor_${uiState.photo?.id ?: 0L}"
@@ -103,8 +126,7 @@ fun EditorScreen(
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .statusBarsPadding()
-            .navigationBarsPadding()
+            .immersiveSafeAreaPadding()
             .imePadding(),
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
@@ -243,7 +265,13 @@ fun EditorScreen(
                 else -> {
                     EditorCanvasPreview(
                         bitmap = uiState.previewBitmap,
+                        frameRenderer = frameRenderer,
+                        photoTimestampMs = uiState.photo?.createdAt ?: System.currentTimeMillis(),
                         originalBitmap = uiState.originalCompareBitmap,
+                        stripBitmaps = uiState.stripPreviewBitmaps,
+                        stripOriginalBitmaps = uiState.stripOriginalBitmaps,
+                        selectedStripPanelIndex = uiState.selectedStripPanelIndex,
+                        onSelectStripPanel = { viewModel.selectStripPanel(it) },
                         isComparingOriginal = uiState.isComparingOriginal,
                         onCompareHoldChanged = { viewModel.setComparingOriginal(it) },
                         editState = uiState.editState,
@@ -275,6 +303,24 @@ fun EditorScreen(
                 .widthIn(max = 680.dp)
         ) {
             Column(modifier = Modifier.fillMaxWidth()) {
+                // Triple Shot Strip per-panel selector, reorder, and photo replacement bar
+                if (uiState.editState.isTripleShotStrip) {
+                    TripleShotStripEditorBar(
+                        selectedPanelIndex = uiState.selectedStripPanelIndex,
+                        isReplacingPanel = uiState.isReplacingPanel,
+                        onSelectPanel = { viewModel.selectStripPanel(it) },
+                        onMoveUp = { idx -> viewModel.moveStripPanel(idx, -1) },
+                        onMoveDown = { idx -> viewModel.moveStripPanel(idx, +1) },
+                        onReplacePhoto = { idx ->
+                            pendingReplacePanelIndex = idx
+                            replacePanelPickerLauncher.launch(
+                                PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                            )
+                        }
+                    )
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                }
+
                 // Active Tool Panel
                 Box(
                     modifier = Modifier
@@ -283,7 +329,7 @@ fun EditorScreen(
                 ) {
                     when (uiState.activeTab) {
                         EditorTab.FILTERS -> PresetsToolPanel(
-                            editState = uiState.editState,
+                            editState = uiState.activePresetEditState,
                             activeCategory = uiState.activePresetCategory,
                             favoriteIds = userSettings.favoritePresetIds,
                             recentIds = userSettings.recentPresetIds,
@@ -293,24 +339,47 @@ fun EditorScreen(
                             onSelectCategory = { viewModel.selectPresetCategory(it) },
                             onSelectPreset = { viewModel.selectPreset(it) },
                             onIntensityChange = { v ->
-                                viewModel.updateAdjustmentLive { it.copy(presetIntensity = v) }
+                                viewModel.updatePresetIntensityLive(v)
                             },
                             onIntensityFinish = { viewModel.finishAdjustmentDrag() },
                             onOpenBrowser = { showPresetBrowser = true }
                         )
                         EditorTab.ADJUST -> AdjustToolPanel(
                             editState = uiState.editState,
-                            onUpdateLive = { viewModel.updateAdjustmentLive(it) },
+                            onUpdateLive = { viewModel.updateAdjustmentLive(transform = it) },
                             onFinishDrag = { viewModel.finishAdjustmentDrag() },
                             onReset = { viewModel.resetAdjustments() }
                         )
                         EditorTab.FRAMES -> FramesToolPanel(
-                            selectedFormat = uiState.editState.format,
-                            selectedFrame = uiState.editState.frameStyle,
-                            showDateStamp = uiState.editState.showDateStamp,
+                            editState = uiState.editState,
+                            activeCategory = uiState.activeFrameCategory,
+                            frameThumbnailCache = frameThumbnailCache,
+                            sourceKey = thumbSourceKey,
+                            sourceBitmap = uiState.editorThumbBase,
+                            onSelectCategory = { viewModel.selectFrameCategory(it) },
+                            onSelectFrame = { viewModel.selectPrintFrame(it) },
                             onSelectFormat = { viewModel.selectFormat(it) },
-                            onSelectFrame = { viewModel.selectFrameStyle(it) },
-                            onToggleDateStamp = { viewModel.toggleDateStamp() }
+                            onSelectStandardRatio = { viewModel.selectStandardAspectRatio(it) },
+                            onToggleAddFrameToStandard = { viewModel.toggleAddFrameToStandard() },
+                            onSetCustomBorderColor = { viewModel.setCustomBorderColor(it) },
+                            onUpdateBorderThicknessLive = { viewModel.updateBorderThicknessLive(it) },
+                            onUpdateCornerRadiusLive = { viewModel.updateCornerRadiusLive(it) },
+                            onUpdateTextureIntensityLive = { viewModel.updateTextureIntensityLive(it) },
+                            onFinishSliderDrag = { viewModel.finishAdjustmentDrag() },
+                            onToggleMemoryArea = { viewModel.toggleMemoryArea() },
+                            onCaptionChange = { viewModel.updateCaption(it) },
+                            onToggleDateStamp = { viewModel.toggleDateStamp() },
+                            onResetToOriginalWhite = { viewModel.resetFrameToOriginalWhite() }
+                        )
+                        EditorTab.SIGNATURE -> SignatureToolPanel(
+                            editState = uiState.editState,
+                            onSetEnabled = { viewModel.setSignatureEnabled(it) },
+                            onSetPosition = { viewModel.setSignaturePosition(it) },
+                            onSetSize = { viewModel.setSignatureSize(it) },
+                            onUpdateOpacityLive = { viewModel.updateSignatureOpacityLive(it) },
+                            onFinishOpacityDrag = { viewModel.finishSignatureOpacityDrag() },
+                            onToggleAddFrameToStandard = { viewModel.toggleAddFrameToStandard() },
+                            onResetSignature = { viewModel.resetSignatureWatermark() }
                         )
                         EditorTab.CROP -> CropRotateToolPanel(
                             selectedCrop = uiState.editState.cropPreset,
@@ -381,7 +450,7 @@ fun EditorScreen(
 
     if (showPresetBrowser) {
         PresetBrowserBottomSheet(
-            selectedPresetId = uiState.editState.resolvedPreset().id,
+            selectedPresetId = uiState.activePresetEditState.resolvedPreset().id,
             activeCategory = uiState.activePresetCategory,
             searchQuery = uiState.presetSearchQuery,
             favoriteIds = userSettings.favoritePresetIds,
@@ -399,10 +468,142 @@ fun EditorScreen(
     }
 }
 
+@Composable
+private fun TripleShotStripEditorBar(
+    selectedPanelIndex: Int?,
+    isReplacingPanel: Boolean,
+    onSelectPanel: (Int?) -> Unit,
+    onMoveUp: (Int) -> Unit,
+    onMoveDown: (Int) -> Unit,
+    onReplacePhoto: (Int) -> Unit
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 12.dp, vertical = 4.dp)
+            .testTag("editor_triple_shot_panel_bar"),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween
+    ) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(4.dp)
+        ) {
+            StripPanelSelectorPill(
+                label = stringResource(R.string.editor_strip_all_panels),
+                selected = selectedPanelIndex == null,
+                onClick = { onSelectPanel(null) },
+                testTag = "editor_strip_panel_all"
+            )
+            for (idx in 0..2) {
+                StripPanelSelectorPill(
+                    label = "${idx + 1}",
+                    selected = selectedPanelIndex == idx,
+                    onClick = { onSelectPanel(idx) },
+                    testTag = "editor_strip_panel_$idx"
+                )
+            }
+        }
+
+        if (selectedPanelIndex != null) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(2.dp)
+            ) {
+                IconButton(
+                    onClick = { onMoveUp(selectedPanelIndex) },
+                    enabled = selectedPanelIndex > 0 && !isReplacingPanel,
+                    modifier = Modifier.testTag("editor_strip_move_up")
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.ArrowUpward,
+                        contentDescription = stringResource(R.string.editor_strip_move_up_cd),
+                        modifier = Modifier.size(18.dp)
+                    )
+                }
+                IconButton(
+                    onClick = { onMoveDown(selectedPanelIndex) },
+                    enabled = selectedPanelIndex < 2 && !isReplacingPanel,
+                    modifier = Modifier.testTag("editor_strip_move_down")
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.ArrowDownward,
+                        contentDescription = stringResource(R.string.editor_strip_move_down_cd),
+                        modifier = Modifier.size(18.dp)
+                    )
+                }
+                Surface(
+                    onClick = { onReplacePhoto(selectedPanelIndex) },
+                    enabled = !isReplacingPanel,
+                    shape = RoundedCornerShape(10.dp),
+                    color = TerracottaCoral.copy(alpha = 0.14f),
+                    border = BorderStroke(1.dp, TerracottaCoral.copy(alpha = 0.55f)),
+                    modifier = Modifier
+                        .minimumInteractiveComponentSize()
+                        .testTag("editor_strip_replace_photo")
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.PhotoLibrary,
+                            contentDescription = null,
+                            tint = TerracottaCoral,
+                            modifier = Modifier.size(14.dp)
+                        )
+                        Text(
+                            text = stringResource(R.string.editor_strip_replace_panel),
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.SemiBold,
+                            color = TerracottaCoral
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun StripPanelSelectorPill(
+    label: String,
+    selected: Boolean,
+    onClick: () -> Unit,
+    testTag: String
+) {
+    Box(
+        contentAlignment = Alignment.Center,
+        modifier = Modifier
+            .minimumInteractiveComponentSize()
+            .clickable(onClick = onClick)
+            .testTag(testTag)
+    ) {
+        Surface(
+            shape = RoundedCornerShape(50),
+            color = if (selected) TerracottaCoral else MaterialTheme.colorScheme.surfaceContainerLowest,
+            border = BorderStroke(
+                1.dp,
+                if (selected) TerracottaCoral else MaterialTheme.colorScheme.outlineVariant
+            )
+        ) {
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelSmall,
+                fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                color = if (selected) Color.White else MaterialTheme.colorScheme.onSurface,
+                modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
+            )
+        }
+    }
+}
+
 private fun tabIcon(tab: EditorTab): ImageVector = when (tab) {
     EditorTab.FILTERS -> Icons.Default.FilterVintage
     EditorTab.ADJUST -> Icons.Default.Tune
     EditorTab.FRAMES -> Icons.Default.PhotoSizeSelectActual
+    EditorTab.SIGNATURE -> Icons.Default.Verified
     EditorTab.CROP -> Icons.Default.CropRotate
     EditorTab.TEXT -> Icons.Default.TextFields
     EditorTab.STICKERS -> Icons.Default.EmojiEmotions

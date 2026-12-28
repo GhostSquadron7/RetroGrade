@@ -11,12 +11,15 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.displayCutout
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.union
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
@@ -39,6 +42,7 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.ScaffoldDefaults
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
@@ -125,6 +129,7 @@ fun GalleryScreen(
 
     Scaffold(
         containerColor = MaterialTheme.colorScheme.background,
+        contentWindowInsets = ScaffoldDefaults.contentWindowInsets.union(WindowInsets.displayCutout),
         snackbarHost = { SnackbarHost(hostState = snackbarHostState) }
     ) { innerPadding ->
         Column(
@@ -297,7 +302,12 @@ private fun GalleryPolaroidTile(
     val dateLabel = remember(photo.createdAt) {
         SimpleDateFormat("MMM dd, yyyy", Locale.US).format(Date(photo.createdAt))
     }
-    val thumbRequest = remember(photo.renderedPath, photo.updatedAt, performanceConfig.galleryThumbnailPx) {
+    val thumbRequest = remember(
+        photo.renderedPath,
+        photo.updatedAt,
+        performanceConfig.galleryThumbnailPx,
+        performanceConfig.enableCrossfade
+    ) {
         ImageRequest.Builder(context)
             .data(File(photo.renderedPath))
             .size(performanceConfig.galleryThumbnailPx)

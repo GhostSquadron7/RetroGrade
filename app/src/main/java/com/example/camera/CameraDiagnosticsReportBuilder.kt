@@ -19,10 +19,13 @@ object CameraDiagnosticsReportBuilder {
         profile: DeviceHardwareProfile,
         selectedLens: PhysicalCameraLens? = null,
         verificationState: LensVerificationState? = null,
-        sessionErrors: List<CameraSessionErrorRecord> = emptyList()
+        sessionErrors: List<CameraSessionErrorRecord> = emptyList(),
+        zoomMode: CameraZoomMode = CameraZoomMode.SMART_HYBRID
     ): String {
         val ts = SimpleDateFormat("yyyy-MM-dd HH:mm:ss z", Locale.US).format(Date(profile.discoveredAtEpochMs))
         val errTimeFmt = SimpleDateFormat("HH:mm:ss.SSS", Locale.US)
+        val rearHybridRange = profile.zoomRangeForFacing(CameraFacingKind.BACK, CameraZoomMode.SMART_HYBRID)
+        val frontHybridRange = profile.zoomRangeForFacing(CameraFacingKind.FRONT, CameraZoomMode.SMART_HYBRID)
         return buildString {
             appendLine("====================================================")
             appendLine("RETROGRADE — CAMERA HARDWARE DIAGNOSTIC REPORT")
@@ -39,6 +42,7 @@ object CameraDiagnosticsReportBuilder {
             appendLine("Android Version: Android ${profile.androidVersionRelease} (API ${profile.sdkInt})")
             appendLine("SoC / Chipset: ${profile.socName} [${profile.chipsetFamily.displayName}]")
             appendLine("Camera2 Hardware Level: ${profile.highestHardwareLevelLabel}")
+            appendLine("Active Zoom Mode Setting: ${zoomMode.displayName}")
             appendLine("Accessible Top-Level Camera IDs: ${profile.accessibleCameraIds.joinToString(", ").ifEmpty { "None" }}")
             appendLine("Detected Logical Camera IDs: ${profile.logicalCameraIds.joinToString(", ").ifEmpty { "None" }}")
             appendLine("Detected Physical Camera IDs: ${profile.detectedPhysicalCameraIds.joinToString(", ").ifEmpty { "None" }}")
@@ -48,8 +52,20 @@ object CameraDiagnosticsReportBuilder {
                 }"
             )
             appendLine(
+                "Rear Supported Hybrid Zoom Range (Public Camera2): ${
+                    if (profile.verifiedRearLenses.isEmpty()) "Unavailable"
+                    else "${HybridZoomEngine.formatLiveMagnification(rearHybridRange.minZoom)} – ${HybridZoomEngine.formatLiveMagnification(rearHybridRange.maxZoom)}"
+                }"
+            )
+            appendLine(
                 "Verified Front Optical Zoom Ratios: ${
                     profile.verifiedFrontLenses.joinToString(", ") { it.magnificationLabel }.ifEmpty { "None" }
+                }"
+            )
+            appendLine(
+                "Front Supported Hybrid Zoom Range (Public Camera2): ${
+                    if (profile.verifiedFrontLenses.isEmpty()) "Unavailable"
+                    else "${HybridZoomEngine.formatLiveMagnification(frontHybridRange.minZoom)} – ${HybridZoomEngine.formatLiveMagnification(frontHybridRange.maxZoom)}"
                 }"
             )
             appendLine(
@@ -61,13 +77,28 @@ object CameraDiagnosticsReportBuilder {
             )
             appendLine()
 
-            appendLine("--- ACTIVE CAMERA SESSION ---")
+            appendLine("--- ACTIVE CAMERA SESSION & ZOOM TELEMETRY ---")
             if (selectedLens != null) {
                 appendLine("Selected Lens: ${selectedLens.summaryTitle} (Physical ID ${selectedLens.physicalCameraId}, Open ID ${selectedLens.openCameraId})")
-                appendLine("Active Physical Camera ID: ${verificationState?.activePhysicalId ?: "Not reported by HAL"}")
+                appendLine("Active Physical Camera ID (HAL Verified): ${verificationState?.activePhysicalId ?: "Not reported by HAL (Unverified/Hardware-Managed)"}")
                 appendLine("Routing Mode: ${selectedLens.routingMode.label}")
                 appendLine("Verification Status: ${(verificationState?.status ?: selectedLens.verificationStatus).label}")
+                val reqZoom = verificationState?.requestedZoomRatio ?: selectedLens.opticalMagnification
+                val effZoom = verificationState?.effectiveZoomRatio ?: selectedLens.opticalMagnification
+                val zoomKind = verificationState?.activeZoomKind ?: ActiveZoomKind.OPTICAL
+                val nativeEq = selectedLens.equivalentFocalLengthMm?.let { "${it.roundToInt()}mm (verified native optical)" } ?: "Unavailable"
+                val effEq = (verificationState?.effectiveEquivalentFocalMm ?: selectedLens.equivalentFocalLengthMm)?.let { eq ->
+                    HybridZoomEngine.formatFocalLengthLabel(eq, zoomKind == ActiveZoomKind.OPTICAL) +
+                        if (zoomKind == ActiveZoomKind.OPTICAL) " (verified optical)" else " (calculated from active crop/zoom)"
+                } ?: "Unavailable"
+                appendLine("Zoom Status: ${zoomKind.displayLabel} [${zoomKind.badge}]")
+                appendLine("Requested Zoom Ratio: ${HybridZoomEngine.formatLiveMagnification(reqZoom)} | Effective Zoom Ratio: ${HybridZoomEngine.formatLiveMagnification(effZoom)}")
+                appendLine("Native Optical Focal Length (35mm eq): $nativeEq")
+                appendLine("Effective Equivalent Focal Length: $effEq")
                 if (verificationState != null) {
+                    if (verificationState.selectionReason.isNotBlank()) {
+                        appendLine("Sensor Selection Basis: ${verificationState.selectionReason}")
+                    }
                     appendLine("Live Telemetry: ${verificationState.detailMessage}")
                 }
             } else {
@@ -124,9 +155,10 @@ object CameraDiagnosticsReportBuilder {
                         appendLine("    Horizontal FoV: ${String.format(Locale.US, "%.1f°", fov)}")
                     }
                     appendLine("    Max Still Resolution: ${lens.capabilities.maxJpegResolutionLabel}")
+                    appendLine("    Sensor Digital Zoom Limit (Hardware): ${HybridZoomEngine.formatLiveMagnification(lens.capabilities.effectiveMaxSensorZoom)}")
                     appendLine("    RAW (DNG) Support: ${if (lens.capabilities.supportsRawDng) "Yes (${lens.capabilities.maxRawSize})" else "No"}")
                     appendLine("    HEIF Support: ${if (lens.capabilities.supportsHeif) "Yes" else "No"}")
-                    appendLine("    Optical Stabilization (OIS): ${if (lens.capabilities.supportsOis) "Yes" else "No"}")
+                    appendLine("    Optical Stabilization (OIS): ${if (lens.capabilities.supportsOis) "Yes" else "No"} | Video Stabilization (EIS): ${if (lens.capabilities.supportsVideoStabilization) "Yes" else "No"}")
                     appendLine("    Manual Sensor (ISO/Shutter): ${if (lens.capabilities.supportsManualSensor) "Yes" else "No"} | Manual Focus: ${if (lens.capabilities.supportsManualFocus) "Yes" else "No"}")
                     appendLine("    Flash Unit: ${if (lens.capabilities.hasFlashUnit) "Yes" else "No"} | Hardware Level: ${lens.hardwareLevelLabel}")
                     lens.restrictionReason?.let { reason ->
@@ -173,14 +205,15 @@ object CameraDiagnosticsReportBuilder {
         profile: DeviceHardwareProfile,
         selectedLens: PhysicalCameraLens? = null,
         verificationState: LensVerificationState? = null,
-        sessionErrors: List<CameraSessionErrorRecord> = emptyList()
+        sessionErrors: List<CameraSessionErrorRecord> = emptyList(),
+        zoomMode: CameraZoomMode = CameraZoomMode.SMART_HYBRID
     ): Intent? {
         return runCatching {
             val exportDir = File(context.cacheDir, "exports").apply { mkdirs() }
             val safeModel = profile.model.replace(Regex("[^A-Za-z0-9_-]"), "_").take(24)
             val stamp = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date())
             val reportFile = File(exportDir, "retrograde_camera_diagnostics_${safeModel}_$stamp.txt")
-            reportFile.writeText(buildTextReport(profile, selectedLens, verificationState, sessionErrors))
+            reportFile.writeText(buildTextReport(profile, selectedLens, verificationState, sessionErrors, zoomMode))
 
             val uri = FileProvider.getUriForFile(
                 context,

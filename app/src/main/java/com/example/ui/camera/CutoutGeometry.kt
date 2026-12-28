@@ -3,6 +3,8 @@ package com.example.ui.camera
 import android.graphics.Rect
 import android.os.Build
 import android.view.View
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.displayCutout
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.Immutable
@@ -12,6 +14,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.LocalView
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
@@ -61,17 +64,24 @@ object CutoutGeometryCalculator {
         screenHeightPx: Int,
         statusBarHeightPx: Int,
         topCutoutRects: List<Rect>,
-        density: Float
+        density: Float,
+        immersiveFullscreen: Boolean = false
     ): CutoutPillMetrics {
         val safeScreenW = screenWidthPx.coerceAtLeast((320f * density).roundToInt())
         val safeScreenH = screenHeightPx.coerceAtLeast((560f * density).roundToInt())
-        val safeStatusH = statusBarHeightPx.coerceAtLeast((24f * density).roundToInt())
+        val safeStatusH = if (immersiveFullscreen) {
+            0
+        } else {
+            statusBarHeightPx.coerceAtLeast((24f * density).roundToInt())
+        }
 
         val dp = { value: Float -> (value * density).roundToInt() }
 
-        // Find the top-edge display cutout (front camera punch-hole or notch)
+        // Find the top-edge display cutout (front camera punch-hole or notch).
+        // Use a stable search band independent of hidden/transient status bar height.
+        val cutoutSearchBandPx = max(safeStatusH, dp(56f)) + dp(20f)
         val topCutout = topCutoutRects
-            .filter { it.width() > 0 && it.height() > 0 && it.top <= safeStatusH + dp(20f) }
+            .filter { it.width() > 0 && it.height() > 0 && it.top <= cutoutSearchBandPx }
             .minByOrNull { it.top }
 
         // Compact, sleek Dynamic Island sizing (~22-24% narrower, ~18-20% shorter) responsive to screen width
@@ -81,8 +91,9 @@ object CutoutGeometryCalculator {
         val idealExpandedH = dp(39f)
 
         if (topCutout == null) {
-            // Device has no top cutout (or Android 8.0 / 8.1): centered compact pill positioned cleanly below status bar
-            val topY = max(dp(6f), safeStatusH + dp(2f))
+            // Device has no top cutout: in true immersive fullscreen sit cleanly near top edge
+            // without wasted status-bar gap and without jumping when transient bars appear.
+            val topY = if (immersiveFullscreen) dp(10f) else max(dp(6f), safeStatusH + dp(2f))
             val collapsedW = dp(34f)
             val collapsedH = dp(22f)
             val centerX = safeScreenW / 2
@@ -190,30 +201,48 @@ object CutoutGeometryCalculator {
             expandedRectPx = expandedRect,
             screenWidthPx = safeScreenW,
             screenHeightPx = safeScreenH,
-            topClearancePx = max(expandedRect.bottom, safeStatusH) + dp(6f)
+            topClearancePx = if (immersiveFullscreen) {
+                expandedRect.bottom + dp(6f)
+            } else {
+                max(expandedRect.bottom, safeStatusH) + dp(6f)
+            }
         )
     }
 }
 
 /**
- * Observes real Android WindowInsets & DisplayCutout bounding rectangles dynamically.
+ * Observes real Android DisplayCutout bounding rectangles dynamically.
  * Automatically updates on rotation, foldable posture changes, or multi-window resizing.
+ * In [immersiveFullscreen] mode, ignores transient visible status-bar insets so the Dynamic
+ * Island and camera layout never jump when users swipe to peek at system bars.
  */
 @Composable
 fun rememberCameraCutoutMetrics(
     containerWidthPx: Int,
-    containerHeightPx: Int
+    containerHeightPx: Int,
+    immersiveFullscreen: Boolean = true
 ): CutoutPillMetrics {
     val view = LocalView.current
-    val density = LocalDensity.current.density
+    val densityObj = LocalDensity.current
+    val density = densityObj.density
+    val layoutDirection = LocalLayoutDirection.current
+
+    // Reactive Compose displayCutout signal so rotation/foldable changes immediately refresh rects
+    val cutoutInsetSignature = WindowInsets.displayCutout.let { dc ->
+        dc.getTop(densityObj) * 31 +
+            dc.getLeft(densityObj, layoutDirection) * 17 +
+            dc.getRight(densityObj, layoutDirection)
+    }
 
     var cutoutRects by remember { mutableStateOf<List<Rect>>(emptyList()) }
-    var statusBarHeightPx by remember { mutableIntStateOf((32f * density).roundToInt()) }
+    var statusBarHeightPx by remember {
+        mutableIntStateOf(if (immersiveFullscreen) 0 else (32f * density).roundToInt())
+    }
 
-    DisposableEffect(view) {
+    DisposableEffect(view, immersiveFullscreen, cutoutInsetSignature) {
         fun readInsets(targetView: View) {
             val compatInsets = ViewCompat.getRootWindowInsets(targetView)
-            if (compatInsets != null) {
+            if (!immersiveFullscreen && compatInsets != null) {
                 val statusTop = compatInsets.getInsets(WindowInsetsCompat.Type.statusBars()).top
                 if (statusTop > 0) statusBarHeightPx = statusTop
             }
@@ -238,13 +267,14 @@ fun rememberCameraCutoutMetrics(
         }
     }
 
-    return remember(containerWidthPx, containerHeightPx, statusBarHeightPx, cutoutRects, density) {
+    return remember(containerWidthPx, containerHeightPx, statusBarHeightPx, cutoutRects, density, immersiveFullscreen) {
         CutoutGeometryCalculator.compute(
             screenWidthPx = containerWidthPx,
             screenHeightPx = containerHeightPx,
-            statusBarHeightPx = statusBarHeightPx,
+            statusBarHeightPx = if (immersiveFullscreen) 0 else statusBarHeightPx,
             topCutoutRects = cutoutRects,
-            density = density
+            density = density,
+            immersiveFullscreen = immersiveFullscreen
         )
     }
 }

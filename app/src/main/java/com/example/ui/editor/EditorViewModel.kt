@@ -1,6 +1,7 @@
 package com.example.ui.editor
 
 import android.graphics.Bitmap
+import android.net.Uri
 import androidx.compose.runtime.Stable
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
@@ -17,8 +18,16 @@ import com.example.data.model.NormalizedPoint
 import com.example.data.model.PhotoEditState
 import com.example.data.model.PhotoFormat
 import com.example.data.model.PolaroidFrameStyle
+import com.example.data.model.StandardAspectRatio
 import com.example.data.model.StickerOverlay
 import com.example.data.model.TextOverlay
+import com.example.frame.FrameCustomizationState
+import com.example.frame.PrintFrameCategory
+import com.example.frame.PrintFrameDefinition
+import com.example.frame.PrintFrameRegistry
+import com.example.frame.SignaturePosition
+import com.example.frame.SignatureSize
+import com.example.frame.SignatureWatermarkConfig
 import com.example.imaging.PolaroidImageProcessor
 import com.example.imaging.PresetThumbnailCache
 import com.example.performance.EffectivePerformanceProfile
@@ -33,6 +42,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.firstOrNull
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
@@ -41,6 +51,7 @@ enum class EditorTab(val label: String) {
     FILTERS("Presets"),
     ADJUST("Adjust"),
     FRAMES("Frames"),
+    SIGNATURE("Signature"),
     CROP("Crop"),
     TEXT("Text"),
     STICKERS("Stickers"),
@@ -53,10 +64,15 @@ data class EditorUiState(
     val editState: PhotoEditState = PhotoEditState(),
     val previewBitmap: Bitmap? = null,
     val originalCompareBitmap: Bitmap? = null,
+    val stripPreviewBitmaps: List<Bitmap?> = emptyList(),
+    val stripOriginalBitmaps: List<Bitmap?> = emptyList(),
+    val selectedStripPanelIndex: Int? = null, // null = All Strip, 0..2 = specific panel
+    val isReplacingPanel: Boolean = false,
     val editorThumbBase: Bitmap? = null,
     val isComparingOriginal: Boolean = false,
     val activeTab: EditorTab = EditorTab.FILTERS,
     val activePresetCategory: PresetCategory = PresetCategory.ALL,
+    val activeFrameCategory: PrintFrameCategory = PrintFrameCategory.ORIGINAL,
     val presetSearchQuery: String = "",
     val selectedBrushColorArgb: Int = 0xFFFCFBF8.toInt(),
     val selectedBrushWidthFraction: Float = 0.014f,
@@ -68,7 +84,14 @@ data class EditorUiState(
     val isLoading: Boolean = true,
     val isSaving: Boolean = false,
     val errorMessage: String? = null
-)
+) {
+    val activePresetEditState: PhotoEditState
+        get() = if (editState.isTripleShotStrip && selectedStripPanelIndex != null) {
+            editState.editStateForStripPanel(selectedStripPanelIndex)
+        } else {
+            editState
+        }
+}
 
 class EditorViewModel(
     private val photoId: Long,
@@ -93,6 +116,7 @@ class EditorViewModel(
     val uiState: StateFlow<EditorUiState> = _uiState.asStateFlow()
 
     private var sourcePreviewBitmap: Bitmap? = null
+    private val stripSourceCache = HashMap<String, Bitmap>()
     private var lastGeometryKey: String? = null
     private val undoStack = ArrayDeque<PhotoEditState>()
     private val redoStack = ArrayDeque<PhotoEditState>()
@@ -134,18 +158,62 @@ class EditorViewModel(
 
             sourcePreviewBitmap = decoded
             val thumbBase = presetThumbnailCache?.createCompactThumbBase(decoded, targetSize = 112)
-            val initialEdit = PhotoEditState.fromJsonOrDefaults(
+            val parsedEdit = PhotoEditState.fromJsonOrDefaults(
                 json = entity.editStateJson,
                 fallbackFilterName = entity.filterName,
                 fallbackFormatName = entity.formatName,
                 fallbackFrameName = entity.frameStyleName,
                 fallbackCaption = entity.caption
             )
+
+            // Apply remembered signature preference only when photo has no explicit saved watermark state,
+            // and never auto-enable on borderless Standard photos.
+            val hasExplicitSignature = entity.editStateJson.contains("\"signatureWatermark\"")
+            val initialEdit = if (!hasExplicitSignature) {
+                val savedPref = settingsRepository?.settingsFlow?.firstOrNull()?.signatureWatermarkPreference
+                if (savedPref != null) {
+                    val isStandardBorderless = parsedEdit.format == PhotoFormat.STANDARD_PHOTO &&
+                        !parsedEdit.frameCustomization.addFrameToStandard
+                    parsedEdit.copy(
+                        signatureWatermark = if (isStandardBorderless) {
+                            savedPref.copy(enabled = false)
+                        } else {
+                            savedPref
+                        }
+                    )
+                } else {
+                    parsedEdit
+                }
+            } else {
+                parsedEdit
+            }
+
+            if (initialEdit.isTripleShotStrip) {
+                val panelMaxDim = perf.editorPreviewMaxDim.coerceAtMost(900)
+                initialEdit.stripPanels.forEach { panel ->
+                    if (!stripSourceCache.containsKey(panel.originalPath)) {
+                        val panelBmp = if (panel.originalPath == entity.originalPath) {
+                            decoded
+                        } else {
+                            imageProcessor.decodeBitmapSafely(
+                                path = panel.originalPath,
+                                maxDimension = panelMaxDim,
+                                preferredConfig = previewConfig
+                            )
+                        }
+                        if (panelBmp != null) {
+                            stripSourceCache[panel.originalPath] = panelBmp
+                        }
+                    }
+                }
+            }
+
             _uiState.update {
                 it.copy(
                     photo = entity,
                     editState = initialEdit,
                     editorThumbBase = thumbBase,
+                    activeFrameCategory = initialEdit.frameCustomization.resolvedDefinition().category,
                     isLoading = false
                 )
             }
@@ -199,7 +267,10 @@ class EditorViewModel(
      */
     private var sliderBaselinePushed = false
 
-    fun updateAdjustmentLive(transform: (PhotoEditState) -> PhotoEditState) {
+    fun updateAdjustmentLive(
+        rerenderBitmap: Boolean = true,
+        transform: (PhotoEditState) -> PhotoEditState
+    ) {
         if (!sliderBaselinePushed) {
             val maxHistory = performanceConfig.value.maxUndoHistory
             undoStack.addLast(_uiState.value.editState)
@@ -207,7 +278,7 @@ class EditorViewModel(
             redoStack.clear()
             sliderBaselinePushed = true
         }
-        commitEdit(pushHistory = false, rerenderBitmap = true, transform = transform)
+        commitEdit(pushHistory = false, rerenderBitmap = rerenderBitmap, transform = transform)
     }
 
     fun finishAdjustmentDrag() {
@@ -271,19 +342,139 @@ class EditorViewModel(
         commitEdit { it.copy(filter = filter, presetId = "") }
     }
 
+    fun selectStripPanel(index: Int?) {
+        val current = _uiState.value
+        if (!current.editState.isTripleShotStrip) return
+        val clamped = index?.takeIf { it in 0..2 }
+        if (clamped == current.selectedStripPanelIndex) return
+        soundAndHaptics.playButtonTap()
+        _uiState.update { it.copy(selectedStripPanelIndex = clamped) }
+    }
+
     fun selectPreset(preset: FilmPreset) {
         soundAndHaptics.playButtonTap()
-        commitEdit {
-            it.copy(
-                presetId = preset.id,
-                filter = preset.legacyFilter,
-                presetIntensity = if (preset.isNatural) 1f else it.presetIntensity.coerceIn(0f, 1f)
-            )
+        val selectedPanel = _uiState.value.selectedStripPanelIndex
+        commitEdit { state ->
+            if (state.isTripleShotStrip) {
+                if (selectedPanel != null && selectedPanel in state.stripPanels.indices) {
+                    val updatedPanels = state.stripPanels.mapIndexed { idx, panel ->
+                        if (idx == selectedPanel) {
+                            panel.copy(
+                                presetId = preset.id,
+                                presetIntensity = if (preset.isNatural) 1f else panel.presetIntensity.coerceIn(0f, 1f)
+                            )
+                        } else panel
+                    }
+                    state.copy(stripPanels = updatedPanels)
+                } else {
+                    // Apply preset across the entire Triple Shot strip
+                    val nextIntensity = if (preset.isNatural) 1f else state.presetIntensity.coerceIn(0f, 1f)
+                    state.copy(
+                        presetId = preset.id,
+                        filter = preset.legacyFilter,
+                        presetIntensity = nextIntensity,
+                        stripPanels = state.stripPanels.map { panel ->
+                            panel.copy(presetId = preset.id, presetIntensity = nextIntensity)
+                        }
+                    )
+                }
+            } else {
+                state.copy(
+                    presetId = preset.id,
+                    filter = preset.legacyFilter,
+                    presetIntensity = if (preset.isNatural) 1f else state.presetIntensity.coerceIn(0f, 1f)
+                )
+            }
         }
         settingsRepository?.let { repo ->
             viewModelScope.launch {
                 repo.recordRecentPreset(preset.id)
             }
+        }
+    }
+
+    fun updatePresetIntensityLive(intensity: Float) {
+        val clamped = intensity.coerceIn(0f, 1f)
+        val selectedPanel = _uiState.value.selectedStripPanelIndex
+        updateAdjustmentLive { state ->
+            if (state.isTripleShotStrip) {
+                if (selectedPanel != null && selectedPanel in state.stripPanels.indices) {
+                    state.copy(
+                        stripPanels = state.stripPanels.mapIndexed { idx, panel ->
+                            if (idx == selectedPanel) panel.copy(presetIntensity = clamped) else panel
+                        }
+                    )
+                } else {
+                    state.copy(
+                        presetIntensity = clamped,
+                        stripPanels = state.stripPanels.map { it.copy(presetIntensity = clamped) }
+                    )
+                }
+            } else {
+                state.copy(presetIntensity = clamped)
+            }
+        }
+    }
+
+    fun moveStripPanel(index: Int, delta: Int) {
+        val current = _uiState.value.editState
+        if (!current.isTripleShotStrip) return
+        val target = index + delta
+        if (index !in 0..2 || target !in 0..2 || index == target) return
+        soundAndHaptics.playButtonTap()
+        commitEdit { state ->
+            if (state.stripPanels.size != 3) return@commitEdit state
+            val reordered = state.stripPanels.toMutableList()
+            val item = reordered.removeAt(index)
+            reordered.add(target, item)
+            state.copy(stripPanels = reordered)
+        }
+        _uiState.update { it.copy(selectedStripPanelIndex = target) }
+    }
+
+    fun replaceStripPanelFromUri(index: Int, uri: Uri) {
+        val currentState = _uiState.value
+        if (!currentState.editState.isTripleShotStrip || index !in 0..2 || currentState.isReplacingPanel) return
+        viewModelScope.launch {
+            _uiState.update { it.copy(isReplacingPanel = true, errorMessage = null) }
+            val result = photoRepository.importReplacementPanelFromUri(uri)
+            result.onSuccess { importedFile ->
+                val perf = performanceConfig.value
+                val previewConfig = if (perf.effectiveProfile == EffectivePerformanceProfile.LOW_MEMORY) {
+                    Bitmap.Config.RGB_565
+                } else {
+                    Bitmap.Config.ARGB_8888
+                }
+                val decoded = imageProcessor.decodeBitmapSafely(
+                    path = importedFile.absolutePath,
+                    maxDimension = perf.editorPreviewMaxDim.coerceAtMost(900),
+                    preferredConfig = previewConfig
+                )
+                if (decoded != null) {
+                    stripSourceCache[importedFile.absolutePath] = decoded
+                    soundAndHaptics.playButtonTap()
+                    commitEdit { state ->
+                        if (index !in state.stripPanels.indices) return@commitEdit state
+                        val updatedPanels = state.stripPanels.mapIndexed { idx, panel ->
+                            if (idx == index) {
+                                panel.copy(
+                                    originalPath = importedFile.absolutePath,
+                                    capturedAtMs = System.currentTimeMillis()
+                                )
+                            } else panel
+                        }
+                        state.copy(stripPanels = updatedPanels)
+                    }
+                } else {
+                    photoRepository.discardCaptureFile(importedFile.absolutePath)
+                    _uiState.update { it.copy(errorMessage = "Could not load selected replacement photo.") }
+                }
+            }.onFailure { err ->
+                _uiState.update {
+                    it.copy(errorMessage = err.message ?: "Failed to replace strip photo.")
+                }
+            }
+            _uiState.update { it.copy(isReplacingPanel = false) }
         }
     }
 
@@ -314,9 +505,195 @@ class EditorViewModel(
         commitEdit { it.copy(format = format) }
     }
 
+    fun selectStandardAspectRatio(ratio: StandardAspectRatio) {
+        soundAndHaptics.playButtonTap()
+        commitEdit {
+            it.copy(
+                standardAspectRatio = ratio,
+                cropPreset = CropPreset.ORIGINAL
+            )
+        }
+    }
+
     fun selectFrameStyle(style: PolaroidFrameStyle) {
         soundAndHaptics.playButtonTap()
-        commitEdit(rerenderBitmap = false) { it.copy(frameStyle = style) }
+        val mapped = FrameCustomizationState.fromLegacyFrameStyle(style)
+        commitEdit(rerenderBitmap = false) {
+            it.copy(
+                frameStyle = style,
+                frameCustomization = mapped.copy(
+                    borderThicknessScale = it.frameCustomization.borderThicknessScale,
+                    showMemoryArea = it.frameCustomization.showMemoryArea,
+                    addFrameToStandard = if (it.format == PhotoFormat.STANDARD_PHOTO) true else it.frameCustomization.addFrameToStandard
+                )
+            )
+        }
+        _uiState.update { it.copy(activeFrameCategory = mapped.resolvedDefinition().category) }
+    }
+
+    fun selectFrameCategory(category: PrintFrameCategory) {
+        soundAndHaptics.playButtonTap()
+        _uiState.update { it.copy(activeFrameCategory = category) }
+    }
+
+    fun selectPrintFrame(definition: PrintFrameDefinition) {
+        soundAndHaptics.playButtonTap()
+        commitEdit(rerenderBitmap = false) { state ->
+            state.copy(
+                frameStyle = definition.legacyFrameStyle,
+                frameCustomization = state.frameCustomization.copy(
+                    frameId = definition.id,
+                    customBorderColorArgb = null,
+                    cornerRadiusOverride = null,
+                    textureIntensityOverride = null,
+                    addFrameToStandard = if (state.format == PhotoFormat.STANDARD_PHOTO) true else state.frameCustomization.addFrameToStandard
+                )
+            )
+        }
+        _uiState.update { it.copy(activeFrameCategory = definition.category) }
+    }
+
+    fun setCustomBorderColor(colorArgb: Int?) {
+        soundAndHaptics.playButtonTap()
+        commitEdit(rerenderBitmap = false) { state ->
+            state.copy(
+                frameCustomization = state.frameCustomization.copy(
+                    customBorderColorArgb = colorArgb,
+                    addFrameToStandard = if (state.format == PhotoFormat.STANDARD_PHOTO && colorArgb != null) true else state.frameCustomization.addFrameToStandard
+                )
+            )
+        }
+    }
+
+    fun updateBorderThicknessLive(scale: Float) {
+        val clamped = scale.coerceIn(
+            FrameCustomizationState.MIN_THICKNESS_SCALE,
+            FrameCustomizationState.MAX_THICKNESS_SCALE
+        )
+        updateAdjustmentLive(rerenderBitmap = false) { state ->
+            state.copy(
+                frameCustomization = state.frameCustomization.copy(borderThicknessScale = clamped)
+            )
+        }
+    }
+
+    fun updateCornerRadiusLive(fraction: Float) {
+        val clamped = fraction.coerceIn(0f, FrameCustomizationState.MAX_CORNER_RADIUS_FRACTION)
+        updateAdjustmentLive(rerenderBitmap = false) { state ->
+            state.copy(
+                frameCustomization = state.frameCustomization.copy(cornerRadiusOverride = clamped)
+            )
+        }
+    }
+
+    fun updateTextureIntensityLive(intensity: Float) {
+        val clamped = intensity.coerceIn(0f, 1f)
+        updateAdjustmentLive(rerenderBitmap = false) { state ->
+            state.copy(
+                frameCustomization = state.frameCustomization.copy(textureIntensityOverride = clamped)
+            )
+        }
+    }
+
+    fun toggleMemoryArea() {
+        soundAndHaptics.playButtonTap()
+        commitEdit(rerenderBitmap = false) { state ->
+            val currentShown = state.frameCustomization.effectiveShowMemoryArea(
+                state.format.frameConfig.memoryAreaSpec.supportsCaption
+            )
+            state.copy(
+                frameCustomization = state.frameCustomization.copy(showMemoryArea = !currentShown)
+            )
+        }
+    }
+
+    fun toggleAddFrameToStandard() {
+        soundAndHaptics.playButtonTap()
+        commitEdit(rerenderBitmap = false) { state ->
+            if (state.format != PhotoFormat.STANDARD_PHOTO) return@commitEdit state
+            val nextAdd = !state.frameCustomization.addFrameToStandard
+            state.copy(
+                frameCustomization = state.frameCustomization.copy(addFrameToStandard = nextAdd)
+            )
+        }
+    }
+
+    fun resetFrameToOriginalWhite() {
+        soundAndHaptics.playButtonTap()
+        commitEdit(rerenderBitmap = false) { state ->
+            state.copy(
+                frameStyle = PolaroidFrameStyle.CLASSIC_WHITE,
+                frameCustomization = FrameCustomizationState(
+                    frameId = PrintFrameRegistry.ORIGINAL_WHITE_ID,
+                    addFrameToStandard = false
+                )
+            )
+        }
+        _uiState.update { it.copy(activeFrameCategory = PrintFrameCategory.ORIGINAL) }
+    }
+
+    fun setSignatureEnabled(enabled: Boolean) {
+        soundAndHaptics.playButtonTap()
+        var updatedSig = _uiState.value.editState.signatureWatermark.copy(enabled = enabled)
+        commitEdit(rerenderBitmap = false) { state ->
+            updatedSig = state.signatureWatermark.copy(enabled = enabled)
+            state.copy(signatureWatermark = updatedSig)
+        }
+        persistSignaturePreference(updatedSig)
+    }
+
+    fun setSignaturePosition(position: SignaturePosition) {
+        soundAndHaptics.playButtonTap()
+        var updatedSig = _uiState.value.editState.signatureWatermark.copy(position = position)
+        commitEdit(rerenderBitmap = false) { state ->
+            updatedSig = state.signatureWatermark.copy(position = position)
+            state.copy(signatureWatermark = updatedSig)
+        }
+        persistSignaturePreference(updatedSig)
+    }
+
+    fun setSignatureSize(size: SignatureSize) {
+        soundAndHaptics.playButtonTap()
+        var updatedSig = _uiState.value.editState.signatureWatermark.copy(size = size)
+        commitEdit(rerenderBitmap = false) { state ->
+            updatedSig = state.signatureWatermark.copy(size = size)
+            state.copy(signatureWatermark = updatedSig)
+        }
+        persistSignaturePreference(updatedSig)
+    }
+
+    fun updateSignatureOpacityLive(opacity: Float) {
+        val clamped = opacity.coerceIn(
+            SignatureWatermarkConfig.MIN_OPACITY,
+            SignatureWatermarkConfig.MAX_OPACITY
+        )
+        updateAdjustmentLive(rerenderBitmap = false) { state ->
+            state.copy(
+                signatureWatermark = state.signatureWatermark.copy(opacity = clamped)
+            )
+        }
+    }
+
+    fun finishSignatureOpacityDrag() {
+        finishAdjustmentDrag()
+        persistSignaturePreference(_uiState.value.editState.signatureWatermark)
+    }
+
+    fun resetSignatureWatermark() {
+        soundAndHaptics.playButtonTap()
+        val reset = SignatureWatermarkConfig.DEFAULT
+        commitEdit(rerenderBitmap = false) { state ->
+            state.copy(signatureWatermark = reset)
+        }
+        persistSignaturePreference(reset)
+    }
+
+    private fun persistSignaturePreference(config: SignatureWatermarkConfig) {
+        settingsRepository?.let { repo ->
+            viewModelScope.launch {
+                repo.setSignatureWatermarkPreference(config)
+            }
+        }
     }
 
     fun toggleDateStamp() {
@@ -532,6 +909,73 @@ class EditorViewModel(
             val source = sourcePreviewBitmap ?: return@launch
             val state = _uiState.value.editState
             val createdAt = _uiState.value.photo?.createdAt ?: System.currentTimeMillis()
+
+            if (state.isTripleShotStrip) {
+                val perf = performanceConfig.value
+                val previewConfig = if (perf.effectiveProfile == EffectivePerformanceProfile.LOW_MEMORY) {
+                    Bitmap.Config.RGB_565
+                } else {
+                    Bitmap.Config.ARGB_8888
+                }
+                val panelMaxDim = perf.editorPreviewMaxDim.coerceAtMost(900)
+                val renderedPanels = ArrayList<Bitmap?>(3)
+                val originalPanels = ArrayList<Bitmap?>(3)
+                val panelKey = state.stripPanels.joinToString("|") { it.originalPath }
+                val geometryKey = "triple_${state.format.name}_${state.cropPreset.name}_${state.rotationDegrees}_$panelKey"
+                val needsOriginalRefresh = geometryKey != lastGeometryKey || _uiState.value.stripOriginalBitmaps.size != 3
+
+                for (index in 0 until 3) {
+                    val panel = state.stripPanels[index]
+                    val panelSrc = stripSourceCache[panel.originalPath]?.takeUnless { it.isRecycled }
+                        ?: imageProcessor.decodeBitmapSafely(
+                            path = panel.originalPath,
+                            maxDimension = panelMaxDim,
+                            preferredConfig = previewConfig
+                        )?.also { stripSourceCache[panel.originalPath] = it }
+                        ?: source
+
+                    val panelRendered = imageProcessor.renderEditedPhotoWindow(
+                        source = panelSrc,
+                        editState = state.editStateForStripPanel(index),
+                        timestampMs = panel.capturedAtMs,
+                        includeOverlays = false
+                    )
+                    renderedPanels.add(panelRendered)
+
+                    if (needsOriginalRefresh) {
+                        val panelOrig = imageProcessor.renderEditedPhotoWindow(
+                            source = panelSrc,
+                            editState = PhotoEditState(
+                                filter = FilmFilter.ORIGINAL,
+                                presetId = FilmPreset.NATURAL_ID,
+                                format = state.format,
+                                cropPreset = state.cropPreset,
+                                rotationDegrees = state.rotationDegrees,
+                                showDateStamp = false
+                            ),
+                            timestampMs = panel.capturedAtMs,
+                            includeOverlays = false
+                        )
+                        originalPanels.add(panelOrig)
+                    }
+                }
+
+                if (needsOriginalRefresh) {
+                    lastGeometryKey = geometryKey
+                }
+                val finalOriginals = if (needsOriginalRefresh) originalPanels else _uiState.value.stripOriginalBitmaps
+
+                _uiState.update {
+                    it.copy(
+                        previewBitmap = renderedPanels.firstOrNull(),
+                        originalCompareBitmap = finalOriginals.firstOrNull(),
+                        stripPreviewBitmaps = renderedPanels,
+                        stripOriginalBitmaps = finalOriginals
+                    )
+                }
+                return@launch
+            }
+
             val rendered = imageProcessor.renderEditedPhotoWindow(
                 source = source,
                 editState = state,
@@ -562,7 +1006,9 @@ class EditorViewModel(
             _uiState.update {
                 it.copy(
                     previewBitmap = rendered,
-                    originalCompareBitmap = updatedOriginalCompare
+                    originalCompareBitmap = updatedOriginalCompare,
+                    stripPreviewBitmaps = emptyList(),
+                    stripOriginalBitmaps = emptyList()
                 )
             }
         }
@@ -571,9 +1017,21 @@ class EditorViewModel(
     override fun onCleared() {
         super.onCleared()
         renderJob?.cancel()
-        sourcePreviewBitmap?.recycle()
+        renderJob = null
+        // Clear references without synchronous recycle() so an in-flight Dispatchers.Default
+        // grading pass or Compose exit transition can never hit a recycled-bitmap crash;
+        // Android's NativeAllocationRegistry reclaims unreferenced Bitmaps safely via GC.
+        stripSourceCache.clear()
         sourcePreviewBitmap = null
-        _uiState.value.editorThumbBase?.takeIf { !it.isRecycled }?.recycle()
+        _uiState.update {
+            it.copy(
+                previewBitmap = null,
+                originalCompareBitmap = null,
+                stripPreviewBitmaps = emptyList(),
+                stripOriginalBitmaps = emptyList(),
+                editorThumbBase = null
+            )
+        }
     }
 
     companion object {

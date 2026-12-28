@@ -11,6 +11,7 @@ import com.example.camera.CameraFacingKind
 import com.example.camera.CameraHardwareInspector
 import com.example.camera.CameraRoutingMode
 import com.example.camera.CameraSessionErrorRecord
+import com.example.camera.CameraZoomMode
 import com.example.camera.ChipsetFamily
 import com.example.camera.DeviceCompatibilityLayer
 import com.example.camera.EmulatorDemoLensRegistry
@@ -462,31 +463,41 @@ class UniversalCameraEngineTest {
         val profile = analyze(snaps, topLevel = listOf("0"))
         vm.onHardwareProfileDiscovered(profile)
 
-        // Primary 1x lens selected initially; continuous digital zoom MUST be disabled
-        assertEquals("3", vm.uiState.value.activePhysicalLens?.physicalCameraId)
-        assertFalse(vm.uiState.value.supportsZoom)
-        vm.scaleZoomBy(2.5f)
-        assertEquals(1f, vm.uiState.value.zoomRatio, 0.001f)
+        try {
+            // Primary 1x lens selected initially
+            assertEquals("3", vm.uiState.value.activePhysicalLens?.physicalCameraId)
 
-        // Selecting 3x telephoto locks shutter while transitioning
-        val tele = vm.uiState.value.visibleOpticalLenses.first { it.physicalCameraId == "4" }
-        vm.selectPhysicalLens(tele)
-        assertTrue(vm.uiState.value.isSwitchingLens)
-        assertFalse("Shutter must be blocked during physical lens transition", vm.tryStartShutterCapture())
+            // In Optical-Only mode, continuous digital pinch zoom MUST be disabled
+            vm.setZoomMode(CameraZoomMode.OPTICAL_ONLY)
+            assertFalse(vm.uiState.value.supportsZoom)
+            vm.scaleZoomBy(2.5f)
+            assertEquals(1f, vm.uiState.value.zoomRatio, 0.001f)
 
-        // Once stream is ready, shutter is allowed again
-        vm.onLensStreamReady(tele)
-        assertFalse(vm.uiState.value.isSwitchingLens)
+            // Selecting 3x telephoto locks shutter while transitioning
+            val tele = vm.uiState.value.visibleOpticalLenses.first { it.physicalCameraId == "4" }
+            vm.selectPhysicalLens(tele)
+            assertTrue(vm.uiState.value.isSwitchingLens)
+            assertFalse("Shutter must be blocked during physical lens transition", vm.tryStartShutterCapture())
 
-        // If HAL rejects telephoto physical stream, it is removed from visibleOpticalLenses and falls back to 1x
-        vm.onLensFallbackRestricted(tele, "Rejected by HAL")
-        assertEquals("3", vm.uiState.value.activePhysicalLens?.physicalCameraId)
-        assertFalse(vm.uiState.value.visibleOpticalLenses.any { it.physicalCameraId == "4" })
+            // Once stream is ready, shutter is allowed again
+            vm.onLensStreamReady(tele)
+            assertFalse(vm.uiState.value.isSwitchingLens)
 
-        // Toggle display mode between magnification (×) and equivalent focal length (mm)
-        assertEquals(LensDisplayMode.MAGNIFICATION, vm.uiState.value.lensDisplayMode)
-        vm.toggleLensDisplayMode()
-        assertEquals(LensDisplayMode.FOCAL_LENGTH_MM, vm.uiState.value.lensDisplayMode)
+            // If HAL rejects telephoto physical stream, it is removed from visibleOpticalLenses and falls back to 1x
+            vm.onLensFallbackRestricted(tele, "Rejected by HAL")
+            assertEquals("3", vm.uiState.value.activePhysicalLens?.physicalCameraId)
+            assertFalse(vm.uiState.value.visibleOpticalLenses.any { it.physicalCameraId == "4" })
+
+            // Toggle display mode between magnification (×) and equivalent focal length (mm)
+            assertEquals(LensDisplayMode.MAGNIFICATION, vm.uiState.value.lensDisplayMode)
+            vm.toggleLensDisplayMode()
+            assertEquals(LensDisplayMode.FOCAL_LENGTH_MM, vm.uiState.value.lensDisplayMode)
+        } finally {
+            vm.setZoomMode(CameraZoomMode.SMART_HYBRID)
+            if (vm.uiState.value.lensDisplayMode != LensDisplayMode.MAGNIFICATION) {
+                vm.toggleLensDisplayMode()
+            }
+        }
     }
 
     // -------------------------------------------------------------------------

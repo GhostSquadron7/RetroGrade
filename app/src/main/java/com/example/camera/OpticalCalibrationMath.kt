@@ -178,20 +178,11 @@ object OpticalCalibrationMath {
         sensorOrientation: Int,
         displayRotation: Int,
         isFrontFacing: Boolean
-    ): Int {
-        val deviceDegrees = when (displayRotation) {
-            Surface.ROTATION_0 -> 0
-            Surface.ROTATION_90 -> 90
-            Surface.ROTATION_180 -> 180
-            Surface.ROTATION_270 -> 270
-            else -> 0
-        }
-        return if (isFrontFacing) {
-            (sensorOrientation + deviceDegrees) % 360
-        } else {
-            (sensorOrientation - deviceDegrees + 360) % 360
-        }
-    }
+    ): Int = com.example.imaging.ImageOrientationNormalizer.computeJpegOrientationFromSurfaceRotation(
+        sensorOrientation = sensorOrientation,
+        surfaceRotation = displayRotation,
+        isFrontFacing = isFrontFacing
+    )
 
     /**
      * Computes preview texture rotation degrees required to align Camera2 sensor frames

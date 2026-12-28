@@ -130,9 +130,10 @@ class DynamicIslandCutoutTest {
     }
 
     @Test
-    fun `classic frame is removed and migrated cleanly to Square default`() {
+    fun `all five frame modes are restored in order with Square default and independent Classic`() {
         assertEquals(
             listOf(
+                PhotoFormat.CLASSIC_POLAROID,
                 PhotoFormat.MINI_POLAROID,
                 PhotoFormat.SQUARE_INSTANT,
                 PhotoFormat.VERTICAL_STRIP,
@@ -141,7 +142,7 @@ class DynamicIslandCutoutTest {
             PhotoFormat.entries
         )
         assertEquals(PhotoFormat.SQUARE_INSTANT, PhotoFormat.fromName(null))
-        assertEquals(PhotoFormat.SQUARE_INSTANT, PhotoFormat.fromName("CLASSIC_POLAROID"))
+        assertEquals(PhotoFormat.CLASSIC_POLAROID, PhotoFormat.fromName("CLASSIC_POLAROID"))
         assertEquals(PhotoFormat.SQUARE_INSTANT, PhotoFormat.fromName("SQUARE_INSTANT"))
         assertEquals(PhotoFormat.MINI_POLAROID, PhotoFormat.fromName("MINI_POLAROID"))
     }

@@ -74,6 +74,92 @@ enum class LensDisplayMode {
     FOCAL_LENGTH_MM
 }
 
+/**
+ * User-configurable zoom mode persisted in Settings:
+ * - [SMART_HYBRID] (default): intelligently combines native optical lenses with hardware-supported digital zoom.
+ * - [OPTICAL_ONLY]: strictly restricts zooming to verified native optical lenses with zero digital zoom.
+ */
+enum class CameraZoomMode(
+    val displayName: String,
+    val shortLabel: String,
+    val description: String
+) {
+    SMART_HYBRID(
+        displayName = "Smart Hybrid Zoom",
+        shortLabel = "Smart Hybrid",
+        description = "Prioritizes native optical lenses and smoothly extends with supported hardware digital zoom"
+    ),
+    OPTICAL_ONLY(
+        displayName = "Optical Only",
+        shortLabel = "Optical Only",
+        description = "Uses only verified native optical lenses with zero digital cropping"
+    );
+
+    companion object {
+        fun fromName(name: String?): CameraZoomMode =
+            entries.firstOrNull { it.name == name } ?: SMART_HYBRID
+    }
+}
+
+/**
+ * Transparent runtime classification of the currently active zoom mechanism.
+ * RetroGrade never misrepresents digital zoom as genuine optical zoom or lossless magnification.
+ */
+enum class ActiveZoomKind(val badge: String, val displayLabel: String) {
+    OPTICAL("OPTICAL", "Native Optical"),
+    HYBRID("HYBRID", "Optical + Digital Hybrid"),
+    DIGITAL("DIGITAL", "Digital Zoom"),
+    HARDWARE_MANAGED("HW-MANAGED", "Hardware-Managed Zoom"),
+    UNVERIFIED("UNVERIFIED", "Unverified Zoom")
+}
+
+@Immutable
+data class ZoomRangeSummary(
+    val minZoom: Float = 1f,
+    val maxZoom: Float = 1f,
+    val maxHardwareDigitalZoom: Float = 1f,
+    val supportsContinuousZoom: Boolean = false,
+    val hasMultipleOpticalLenses: Boolean = false
+)
+
+@Immutable
+data class ZoomStopOption(
+    val id: String,
+    val magnification: Float,
+    val magnificationLabel: String,
+    val focalLengthLabel: String,
+    val kind: ActiveZoomKind,
+    val nativeLensId: String? = null,
+    val isOpticalNative: Boolean = false
+) {
+    fun selectorLabel(mode: LensDisplayMode): String = when (mode) {
+        LensDisplayMode.MAGNIFICATION -> magnificationLabel
+        LensDisplayMode.FOCAL_LENGTH_MM -> focalLengthLabel
+    }
+}
+
+@Immutable
+data class SceneTelemetrySnapshot(
+    val iso: Int? = null,
+    val exposureTimeNs: Long? = null,
+    val focusDistanceDiopters: Float? = null,
+    val isLowLight: Boolean = (iso != null && iso >= 1600) || (exposureTimeNs != null && exposureTimeNs >= 33_000_000L),
+    val isCloseFocus: Boolean = focusDistanceDiopters != null && focusDistanceDiopters >= 3.0f
+)
+
+@Immutable
+data class HybridZoomDecision(
+    val requestedOverallZoom: Float,
+    val effectiveOverallZoom: Float,
+    val sensorRelativeZoom: Float,
+    val selectedLens: PhysicalCameraLens,
+    val useLogicalMultiCameraZoom: Boolean,
+    val activeZoomKind: ActiveZoomKind,
+    val nativeOpticalFocalMm: Float?,
+    val effectiveEquivalentFocalMm: Float?,
+    val selectionReason: String
+)
+
 @Immutable
 data class LensCapabilities(
     val maxJpegSize: Size? = null,
@@ -99,8 +185,22 @@ data class LensCapabilities(
     val maxAperture: Float? = null,
     val supportedFpsRanges: List<Range<Int>> = emptyList(),
     val supportsLogicalZoomRatio: Boolean = false,
-    val logicalZoomRatioRange: Range<Float>? = null
+    val logicalZoomRatioRange: Range<Float>? = null,
+    val maxDigitalZoom: Float = 1f,
+    val activeArrayWidth: Int = 0,
+    val activeArrayHeight: Int = 0,
+    val supportsVideoStabilization: Boolean = false
 ) {
+    /**
+     * Highest public digital/zoom ratio supported by this sensor via Camera2
+     * (`CONTROL_ZOOM_RATIO_RANGE` upper bound or `SCALER_AVAILABLE_MAX_DIGITAL_ZOOM`).
+     */
+    val effectiveMaxSensorZoom: Float
+        get() {
+            val fromRange = logicalZoomRatioRange?.upper?.takeIf { it.isFinite() && it >= 1f } ?: 1f
+            val fromScaler = maxDigitalZoom.takeIf { it.isFinite() && it >= 1f } ?: 1f
+            return maxOf(fromRange, fromScaler, 1f)
+        }
     val maxJpegMegapixels: Float
         get() {
             val s = maxJpegSize ?: return 0f
@@ -216,24 +316,28 @@ data class PhysicalCameraLens(
             LensType.UNKNOWN -> "Camera $physicalCameraId"
         }
 
-    fun toLegacyDescriptor(isEmulator: Boolean): CameraDeviceDescriptor = CameraDeviceDescriptor(
-        cameraId = openCameraId,
-        facing = facing,
-        isExternal = facing == CameraFacingKind.EXTERNAL,
-        isEmulatorEnvironment = isEmulator,
-        hasFlashUnit = capabilities.hasFlashUnit,
-        // Strictly hardware-only optical zoom: true ONLY for actual variable-optical-zoom lenses
-        supportsZoom = isVariableOpticalZoom,
-        minZoomRatio = 1f,
-        maxZoomRatio = if (isVariableOpticalZoom) {
+    fun toLegacyDescriptor(isEmulator: Boolean): CameraDeviceDescriptor {
+        val variableMax = if (isVariableOpticalZoom) {
             (maxOpticalFocalLengthMm / minOpticalFocalLengthMm.coerceAtLeast(0.1f)).coerceAtLeast(1f)
         } else {
             1f
-        },
-        supportsExposure = capabilities.supportsExposureCompensation,
-        supportsTapToFocus = capabilities.supportsTapToFocus,
-        hardwareLevelLabel = hardwareLevelLabel
-    )
+        }
+        val hardwareMax = maxOf(variableMax, capabilities.effectiveMaxSensorZoom)
+        val hardwareMin = capabilities.logicalZoomRatioRange?.lower?.takeIf { it.isFinite() && it > 0.1f } ?: 1f
+        return CameraDeviceDescriptor(
+            cameraId = openCameraId,
+            facing = facing,
+            isExternal = facing == CameraFacingKind.EXTERNAL,
+            isEmulatorEnvironment = isEmulator,
+            hasFlashUnit = capabilities.hasFlashUnit,
+            supportsZoom = hardwareMax > hardwareMin + 0.05f,
+            minZoomRatio = hardwareMin,
+            maxZoomRatio = hardwareMax,
+            supportsExposure = capabilities.supportsExposureCompensation,
+            supportsTapToFocus = capabilities.supportsTapToFocus,
+            hardwareLevelLabel = hardwareLevelLabel
+        )
+    }
 }
 
 @Immutable
@@ -244,7 +348,10 @@ data class LogicalCameraMapping(
     val physicalCameraIds: List<String>,
     val hardwareLevelLabel: String,
     val supportsZoomRatioControl: Boolean,
-    val zoomRatioRangeLabel: String?
+    val zoomRatioRangeLabel: String?,
+    val maxDigitalZoom: Float = 1f,
+    val minZoomRatio: Float? = null,
+    val maxZoomRatio: Float? = null
 )
 
 @Immutable
@@ -372,10 +479,25 @@ data class DeviceHardwareProfile(
         CameraFacingKind.EXTERNAL -> verifiedExternalLenses
         CameraFacingKind.UNKNOWN -> allLenses.filter { it.isVerifiedForSelector }
     }
+
+    fun logicalMappingForFacing(facing: CameraFacingKind): LogicalCameraMapping? =
+        logicalMappings.firstOrNull { it.facing == facing && it.isLogicalMultiCamera }
+            ?: logicalMappings.firstOrNull { it.facing == facing }
+
+    fun zoomRangeForFacing(
+        facing: CameraFacingKind,
+        zoomMode: CameraZoomMode = CameraZoomMode.SMART_HYBRID,
+        restrictedLensIds: Set<String> = emptySet()
+    ): ZoomRangeSummary = HybridZoomEngine.computeZoomRange(
+        profile = this,
+        facing = facing,
+        zoomMode = zoomMode,
+        restrictedLensIds = restrictedLensIds
+    )
 }
 
 /**
- * Real-time per-frame physical camera verification state from CaptureResult telemetry.
+ * Real-time per-frame physical camera & hybrid zoom verification state from CaptureResult telemetry.
  */
 @Immutable
 data class LensVerificationState(
@@ -387,7 +509,13 @@ data class LensVerificationState(
     val isVerifiedActive: Boolean = false,
     val silentFallbackDetected: Boolean = false,
     val status: LensVerificationStatus = LensVerificationStatus.UNVERIFIED_LENS,
-    val detailMessage: String = "Awaiting sensor telemetry"
+    val detailMessage: String = "Awaiting sensor telemetry",
+    val requestedZoomRatio: Float = 1f,
+    val effectiveZoomRatio: Float = 1f,
+    val activeZoomKind: ActiveZoomKind = ActiveZoomKind.OPTICAL,
+    val effectiveEquivalentFocalMm: Float? = null,
+    val sceneTelemetry: SceneTelemetrySnapshot = SceneTelemetrySnapshot(),
+    val selectionReason: String = ""
 )
 
 /**
@@ -437,6 +565,12 @@ class CameraHardwareStateStore {
     private val _sessionErrors = kotlinx.coroutines.flow.MutableStateFlow<List<CameraSessionErrorRecord>>(emptyList())
     val sessionErrors: kotlinx.coroutines.flow.StateFlow<List<CameraSessionErrorRecord>> = _sessionErrors
 
+    private val _zoomMode = kotlinx.coroutines.flow.MutableStateFlow(CameraZoomMode.SMART_HYBRID)
+    val zoomMode: kotlinx.coroutines.flow.StateFlow<CameraZoomMode> = _zoomMode
+
+    private val _zoomDecision = kotlinx.coroutines.flow.MutableStateFlow<HybridZoomDecision?>(null)
+    val zoomDecision: kotlinx.coroutines.flow.StateFlow<HybridZoomDecision?> = _zoomDecision
+
     fun updateProfile(profile: DeviceHardwareProfile) {
         _hardwareProfile.value = profile
     }
@@ -447,6 +581,14 @@ class CameraHardwareStateStore {
 
     fun updateVerification(state: LensVerificationState?) {
         _verificationState.value = state
+    }
+
+    fun updateZoomMode(mode: CameraZoomMode) {
+        _zoomMode.value = mode
+    }
+
+    fun updateZoomDecision(decision: HybridZoomDecision?) {
+        _zoomDecision.value = decision
     }
 
     fun recordSessionError(cameraId: String, lensSummary: String, message: String) {

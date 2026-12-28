@@ -40,6 +40,9 @@ interface PhotoDao {
     @Query("SELECT originalPath FROM photos UNION SELECT renderedPath FROM photos")
     suspend fun getAllReferencedPaths(): List<String>
 
+    @Query("SELECT editStateJson FROM photos WHERE editStateJson != ''")
+    suspend fun getAllEditStateJsons(): List<String>
+
     @Query("SELECT * FROM photos WHERE id = :id LIMIT 1")
     fun observeById(id: Long): Flow<PhotoEntity?>
 

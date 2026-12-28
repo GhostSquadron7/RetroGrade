@@ -14,9 +14,9 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import com.example.ui.system.immersiveSafeAreaPadding
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
@@ -50,6 +50,11 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -57,6 +62,7 @@ import com.example.BuildConfig
 import com.example.R
 import com.example.audio.SoundAndHapticsEngine
 import com.example.camera.CameraHardwareStateStore
+import com.example.camera.CameraZoomMode
 import com.example.camera.LensDisplayMode
 import com.example.data.local.SettingsRepository
 import com.example.data.local.UserSettings
@@ -66,7 +72,10 @@ import com.example.performance.PerformanceManager
 import com.example.performance.PerformanceProfileMode
 import com.example.ui.components.SnaporaRainbowStripe
 import com.example.ui.theme.BotanicalSage
+import com.example.ui.theme.HeartRed
 import com.example.ui.theme.JetBrainsMonoFamily
+import com.example.ui.theme.MutedTaupe
+import com.example.ui.theme.PlayfairDisplayFamily
 import kotlinx.coroutines.launch
 import java.util.Locale
 
@@ -97,8 +106,7 @@ fun SettingsScreen(
         modifier = Modifier
             .fillMaxSize()
             .background(MaterialTheme.colorScheme.background)
-            .statusBarsPadding()
-            .navigationBarsPadding(),
+            .immersiveSafeAreaPadding(),
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
         // Header
@@ -261,8 +269,14 @@ fun SettingsScreen(
                                 color = MaterialTheme.colorScheme.onSurface
                             )
                             val ramGb = String.format(Locale.US, "%.1f", perfConfig.totalRamMb / 1024f)
+                            val guardBadge = buildString {
+                                if (perfConfig.isPowerSaveActive) append(" • Battery Saver")
+                                if (perfConfig.thermalProtectionLevel != com.example.performance.ThermalProtectionLevel.NONE) {
+                                    append(" • Thermal Guard")
+                                }
+                            }
                             Text(
-                                text = "Active: ${perfConfig.effectiveProfile.displayName} • ${ramGb} GB RAM",
+                                text = "Active: ${perfConfig.effectiveProfile.displayName} • ${ramGb} GB RAM$guardBadge",
                                 fontFamily = JetBrainsMonoFamily,
                                 fontSize = 10.sp,
                                 color = MaterialTheme.colorScheme.primary
@@ -347,30 +361,74 @@ fun SettingsScreen(
 
                 Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp)) {
                     Text(
+                        text = stringResource(R.string.setting_zoom_mode_title),
+                        style = MaterialTheme.typography.titleMedium,
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
+                    Spacer(modifier = Modifier.height(6.dp))
+                    LazyRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        contentPadding = PaddingValues(end = 8.dp)
+                    ) {
+                        items(
+                            items = CameraZoomMode.entries,
+                            key = { it.name }
+                        ) { mode ->
+                            FilterChip(
+                                selected = settings.zoomMode == mode,
+                                onClick = {
+                                    soundAndHaptics.playButtonTap()
+                                    hardwareStateStore?.updateZoomMode(mode)
+                                    scope.launch { settingsRepository.setZoomMode(mode) }
+                                },
+                                label = { Text(mode.displayName) },
+                                modifier = Modifier.testTag("setting_zoom_mode_${mode.name.lowercase()}")
+                            )
+                        }
+                    }
+                    Spacer(modifier = Modifier.height(4.dp))
+                    Text(
+                        text = settings.zoomMode.description,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+
+                Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp)) {
+                    Text(
                         text = "Optical Lens Selector Labels",
                         style = MaterialTheme.typography.titleMedium,
                         color = MaterialTheme.colorScheme.onSurface
                     )
                     Spacer(modifier = Modifier.height(6.dp))
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        FilterChip(
-                            selected = settings.lensDisplayMode == LensDisplayMode.MAGNIFICATION,
-                            onClick = {
-                                soundAndHaptics.playButtonTap()
-                                scope.launch { settingsRepository.setLensDisplayMode(LensDisplayMode.MAGNIFICATION) }
-                            },
-                            label = { Text("Optical Zoom (0.5× / 1× / 3×)") },
-                            modifier = Modifier.testTag("setting_lens_mode_magnification")
-                        )
-                        FilterChip(
-                            selected = settings.lensDisplayMode == LensDisplayMode.FOCAL_LENGTH_MM,
-                            onClick = {
-                                soundAndHaptics.playButtonTap()
-                                scope.launch { settingsRepository.setLensDisplayMode(LensDisplayMode.FOCAL_LENGTH_MM) }
-                            },
-                            label = { Text("Focal Length (24mm)") },
-                            modifier = Modifier.testTag("setting_lens_mode_focal_mm")
-                        )
+                    LazyRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        contentPadding = PaddingValues(end = 8.dp)
+                    ) {
+                        item(key = "lens_mode_magnification") {
+                            FilterChip(
+                                selected = settings.lensDisplayMode == LensDisplayMode.MAGNIFICATION,
+                                onClick = {
+                                    soundAndHaptics.playButtonTap()
+                                    scope.launch { settingsRepository.setLensDisplayMode(LensDisplayMode.MAGNIFICATION) }
+                                },
+                                label = { Text("Zoom Ratio (0.5× / 1× / 3×)") },
+                                modifier = Modifier.testTag("setting_lens_mode_magnification")
+                            )
+                        }
+                        item(key = "lens_mode_focal_mm") {
+                            FilterChip(
+                                selected = settings.lensDisplayMode == LensDisplayMode.FOCAL_LENGTH_MM,
+                                onClick = {
+                                    soundAndHaptics.playButtonTap()
+                                    scope.launch { settingsRepository.setLensDisplayMode(LensDisplayMode.FOCAL_LENGTH_MM) }
+                                },
+                                label = { Text("Focal Length (24mm)") },
+                                modifier = Modifier.testTag("setting_lens_mode_focal_mm")
+                            )
+                        }
                     }
                 }
             }
@@ -505,7 +563,38 @@ fun SettingsScreen(
                 }
             }
 
-            Spacer(modifier = Modifier.height(16.dp))
+            // Handcrafted Developer Credit
+            val sigPrefix = stringResource(R.string.settings_developer_signature_prefix)
+            val sigHeart = stringResource(R.string.settings_developer_signature_heart)
+            val sigMiddle = stringResource(R.string.settings_developer_signature_middle)
+            val sigAuthor = stringResource(R.string.settings_developer_signature_author)
+            val developerSignature = remember(sigPrefix, sigHeart, sigMiddle, sigAuthor) {
+                buildAnnotatedString {
+                    append(sigPrefix)
+                    withStyle(SpanStyle(color = HeartRed)) {
+                        append(sigHeart)
+                    }
+                    append(sigMiddle)
+                    withStyle(SpanStyle(fontWeight = FontWeight.SemiBold)) {
+                        append(sigAuthor)
+                    }
+                }
+            }
+            Text(
+                text = developerSignature,
+                fontFamily = PlayfairDisplayFamily,
+                fontWeight = FontWeight.Normal,
+                fontSize = 13.5.sp,
+                lineHeight = 20.sp,
+                letterSpacing = 0.2.sp,
+                color = MutedTaupe,
+                textAlign = TextAlign.Center,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(top = 12.dp, bottom = 28.dp)
+                    .navigationBarsPadding()
+                    .testTag("settings_developer_signature")
+            )
         }
     }
 }

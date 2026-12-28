@@ -23,6 +23,7 @@ val BotanicalSage = Color(0xFF6E8B74)
 val SageSoft = Color(0xFFDDE7DF)
 val DustyBlue = Color(0xFF678091)
 val DustyRose = Color(0xFFC7797B)
+val HeartRed = Color(0xFFD64545)
 
 // Camera Hardware Colors (intentionally dark retro camera body & viewfinder surroundings)
 val CameraChassisDark = Color(0xFF26221F)

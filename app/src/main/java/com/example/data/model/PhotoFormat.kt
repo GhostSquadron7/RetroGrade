@@ -15,6 +15,16 @@ enum class PhotoFormat(
     val supportsCaption: Boolean,
     val isStrip: Boolean = false
 ) {
+    CLASSIC_POLAROID(
+        displayName = "Classic Polaroid",
+        shortLabel = "Classic",
+        description = "Iconic instant film with deep signature chin",
+        imageAspectRatio = 1f,
+        topBorderFraction = 0.08f,
+        sideBorderFraction = 0.075f,
+        bottomBorderFraction = 0.28f,
+        supportsCaption = true
+    ),
     MINI_POLAROID(
         displayName = "Mini Polaroid",
         shortLabel = "Mini",
@@ -49,7 +59,7 @@ enum class PhotoFormat(
     STANDARD_PHOTO(
         displayName = "Standard Photograph",
         shortLabel = "Standard",
-        description = "Full-bleed 3:4 photograph",
+        description = "Borderless film photography with selectable aspect ratios",
         imageAspectRatio = 0.75f,
         topBorderFraction = 0f,
         sideBorderFraction = 0f,
@@ -57,15 +67,19 @@ enum class PhotoFormat(
         supportsCaption = false
     );
 
+    /** Dedicated independent frame configuration governing viewfinder, crop, print, and animation behavior. */
+    val frameConfig: FrameConfiguration
+        get() = FrameConfigurationRegistry.forFormat(this)
+
     companion object {
         val DEFAULT: PhotoFormat = SQUARE_INSTANT
 
         /**
-         * Resolves a persisted format name safely, migrating legacy "CLASSIC_POLAROID"
-         * selections transparently to [SQUARE_INSTANT].
+         * Resolves a persisted format name safely, preserving all five independent formats
+         * and defaulting to [SQUARE_INSTANT] when unset or unrecognized.
          */
-        fun fromName(name: String?): PhotoFormat = when (name) {
-            null, "", "CLASSIC_POLAROID" -> SQUARE_INSTANT
+        fun fromName(name: String?): PhotoFormat = when {
+            name.isNullOrBlank() -> SQUARE_INSTANT
             else -> entries.firstOrNull { it.name == name } ?: SQUARE_INSTANT
         }
     }

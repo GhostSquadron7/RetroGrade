@@ -18,12 +18,11 @@ import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import com.example.ui.system.immersiveSafeAreaPadding
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.shape.CircleShape
@@ -61,6 +60,9 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.compose.currentStateAsState
 import coil.compose.AsyncImage
 import coil.request.ImageRequest
 import com.example.R
@@ -96,8 +98,7 @@ fun OnboardingScreen(
                     )
                 )
             )
-            .statusBarsPadding()
-            .navigationBarsPadding(),
+            .immersiveSafeAreaPadding(),
         contentAlignment = Alignment.Center
     ) {
         Column(
@@ -285,25 +286,36 @@ private fun OnboardingPageOne() {
 
 @Composable
 private fun OnboardingPageTwo() {
-    val infinite = rememberInfiniteTransition(label = "polaroidFloat")
-    val tilt by infinite.animateFloat(
-        initialValue = -3.5f,
-        targetValue = 3.5f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(1600),
-            repeatMode = RepeatMode.Reverse
-        ),
-        label = "tilt"
-    )
-    val developPulse by infinite.animateFloat(
-        initialValue = 0.25f,
-        targetValue = 1f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(2600),
-            repeatMode = RepeatMode.Reverse
-        ),
-        label = "developPulse"
-    )
+    val lifecycleState by LocalLifecycleOwner.current.lifecycle.currentStateAsState()
+    val isResumed = lifecycleState.isAtLeast(Lifecycle.State.RESUMED)
+    val tilt: Float
+    val developPulse: Float
+    if (isResumed) {
+        val infinite = rememberInfiniteTransition(label = "polaroidFloat")
+        val animatedTilt by infinite.animateFloat(
+            initialValue = -3.5f,
+            targetValue = 3.5f,
+            animationSpec = infiniteRepeatable(
+                animation = tween(1600),
+                repeatMode = RepeatMode.Reverse
+            ),
+            label = "tilt"
+        )
+        val animatedPulse by infinite.animateFloat(
+            initialValue = 0.25f,
+            targetValue = 1f,
+            animationSpec = infiniteRepeatable(
+                animation = tween(2600),
+                repeatMode = RepeatMode.Reverse
+            ),
+            label = "developPulse"
+        )
+        tilt = animatedTilt
+        developPulse = animatedPulse
+    } else {
+        tilt = 0f
+        developPulse = 1f
+    }
 
     Column(
         modifier = Modifier

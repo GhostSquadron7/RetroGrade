@@ -11,6 +11,7 @@ import android.os.VibratorManager
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancelChildren
 import kotlinx.coroutines.launch
 import kotlin.math.PI
 import kotlin.math.exp
@@ -59,6 +60,16 @@ class SoundAndHapticsEngine(private val context: Context) {
         buttonTapPcmCache ?: synchronized(pcmLock) {
             buttonTapPcmCache ?: synthesizeButtonClick().also { buttonTapPcmCache = it }
         }
+
+    val activeAudioTrackCount: Int get() = activeAudioTracks.get()
+
+    /**
+     * Cancels any in-flight procedural audio playback coroutines immediately when backgrounded
+     * so AudioTrack handles and CPU timers are released with zero lingering audio session draw.
+     */
+    fun suspendForBackground() {
+        scope.coroutineContext.cancelChildren()
+    }
 
     /**
      * Releases synthesized PCM buffers under aggressive OS memory trim; buffers re-synthesize lazily on demand.

@@ -11,7 +11,9 @@ import android.os.Looper
 import android.provider.Settings
 import android.util.Size
 import android.view.Display
+import android.view.OrientationEventListener
 import android.view.Surface
+import com.example.imaging.ImageOrientationNormalizer
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
@@ -62,17 +64,21 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.displayCutout
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -148,12 +154,19 @@ import coil.compose.AsyncImage
 import com.example.R
 import com.example.data.model.PhotoFormat
 import com.example.sensors.ShakeDetector
+import com.example.ui.components.DiscardTripleShotDialog
 import com.example.ui.components.OpticalLensSelectorBar
 import com.example.ui.components.PresetBrowserBottomSheet
 import com.example.ui.components.PresetThumbnailCarousel
 import com.example.ui.components.ProManualControlsBar
 import com.example.ui.components.SnaporaWordmark
+import com.example.ui.components.StandardAspectRatioSelector
+import com.example.ui.components.StripCaptureModePillSelector
+import com.example.ui.components.TripleShotBoothHud
 import com.example.ui.components.VintageLedIndicator
+import com.example.ui.system.ImmersiveFullscreenController
+import com.example.ui.system.RestoreImmersiveFullscreenEffect
+import com.example.ui.system.findActivity
 import com.example.ui.theme.CameraChassisDark
 import com.example.ui.theme.CameraSlotDark
 import com.example.ui.theme.EspressoCharcoal
@@ -228,10 +241,17 @@ fun CameraScreen(
         }
     }
 
-    // Foldable & orientation-safe live display rotation tracking via DisplayManager
-    DisposableEffect(context) {
+    // Foldable & orientation-safe live display rotation tracking via DisplayManager (unregistered in background)
+    DisposableEffect(context, isLifecyclePaused) {
+        if (isLifecyclePaused) {
+            return@DisposableEffect onDispose { }
+        }
         val displayManager = context.getSystemService(DisplayManager::class.java)
         if (displayManager == null) return@DisposableEffect onDispose { }
+        val currentRot = displayManager.getDisplay(Display.DEFAULT_DISPLAY)?.rotation ?: Surface.ROTATION_0
+        if (currentRot != displayRotation) {
+            displayRotation = currentRot
+        }
         val listener = object : DisplayManager.DisplayListener {
             override fun onDisplayAdded(displayId: Int) = Unit
             override fun onDisplayRemoved(displayId: Int) = Unit
@@ -262,14 +282,20 @@ fun CameraScreen(
         }
     }
 
-    // Intercept system back button to cancel timer countdown or dismiss ejected Polaroid
-    BackHandler(enabled = islandSession.isPrintOverlayActive || uiState.isTimerCountingDown) {
+    // Intercept system back button to cancel timer countdown, prompt on unfinished Triple Shot, or dismiss ejected Polaroid
+    BackHandler(
+        enabled = islandSession.isPrintOverlayActive ||
+            uiState.isTimerCountingDown ||
+            uiState.hasUnfinishedTripleShot
+    ) {
         if (uiState.isTimerCountingDown) {
             countdownJob?.cancel()
             countdownJob = null
             viewModel.updateTimerCountdown(0)
-        } else if (!islandSession.isSavingAction) {
+        } else if (islandSession.isPrintOverlayActive && !islandSession.isSavingAction) {
             viewModel.retakePrint()
+        } else if (uiState.hasUnfinishedTripleShot) {
+            viewModel.requestCancelTripleShot()
         }
     }
 
@@ -279,6 +305,9 @@ fun CameraScreen(
             when (event) {
                 Lifecycle.Event.ON_RESUME -> {
                     isLifecyclePaused = false
+                    context.findActivity()?.window?.let {
+                        ImmersiveFullscreenController.applyImmersiveMode(it)
+                    }
                     liveFilterViewRef?.onResume()
                     val grantedNow = ContextCompat.checkSelfPermission(
                         context,
@@ -297,9 +326,11 @@ fun CameraScreen(
                     }
                     viewModel.onCameraScreenResumed()
                 }
-                Lifecycle.Event.ON_PAUSE -> {
+                Lifecycle.Event.ON_PAUSE,
+                Lifecycle.Event.ON_STOP -> {
                     isLifecyclePaused = true
-                    nativeCameraEngine.closeCamera()
+                    // Aggressively stop preview, finish any in-flight still save safely, and quit Camera2 thread
+                    nativeCameraEngine.suspendForBackground()
                     liveFilterViewRef?.onPause()
                     screenFlashActive = false
                     countdownJob?.cancel()
@@ -316,6 +347,38 @@ fun CameraScreen(
             countdownJob = null
             lifecycleOwner.lifecycle.removeObserver(observer)
             viewModel.onCameraScreenDisposed()
+        }
+    }
+
+    // Track physical device orientation (0/90/180/270 CW) via OrientationEventListener with hysteresis
+    // so landscape and reverse-portrait photos remain upright even when portrait orientation lock is on.
+    var physicalDeviceOrientationDegrees by remember { mutableStateOf<Int?>(null) }
+    DisposableEffect(context, isLifecyclePaused) {
+        if (isLifecyclePaused) {
+            // Reset stale orientation when backgrounded/locked so the first capture after resume
+            // falls back to live DisplayManager rotation until fresh accelerometer data arrives.
+            physicalDeviceOrientationDegrees = null
+            return@DisposableEffect onDispose { }
+        }
+        val listener = object : OrientationEventListener(context) {
+            override fun onOrientationChanged(orientation: Int) {
+                if (orientation == ORIENTATION_UNKNOWN) return
+                val baseline = physicalDeviceOrientationDegrees
+                    ?: ImageOrientationNormalizer.surfaceRotationToDeviceCwDegrees(displayRotation)
+                val quantized = ImageOrientationNormalizer.quantizeDeviceOrientationDegrees(
+                    rawDegrees = orientation,
+                    previousQuantized = baseline
+                )
+                if (physicalDeviceOrientationDegrees != quantized) {
+                    physicalDeviceOrientationDegrees = quantized
+                }
+            }
+        }
+        if (listener.canDetectOrientation()) {
+            listener.enable()
+        }
+        onDispose {
+            listener.disable()
         }
     }
 
@@ -350,9 +413,9 @@ fun CameraScreen(
         }
     }
 
-    // Listen for external / emulator webcam hotplug connection/reconnection only after permission is granted
-    DisposableEffect(hasCameraPermission) {
-        if (!hasCameraPermission) {
+    // Listen for external / emulator webcam hotplug connection/reconnection ONLY in foreground after permission is granted
+    DisposableEffect(hasCameraPermission, isLifecyclePaused) {
+        if (!hasCameraPermission || isLifecyclePaused) {
             return@DisposableEffect onDispose { }
         }
         val cameraManager = context.getSystemService(CameraManager::class.java)
@@ -492,8 +555,10 @@ fun CameraScreen(
     ) {
         val glView = liveFilterViewRef
         if (!hasCameraPermission || fallbackToPreviewView || isLifecyclePaused || glView == null || activeLens == null) {
-            if (isLifecyclePaused || !hasCameraPermission) {
+            if (!hasCameraPermission) {
                 nativeCameraEngine.closeCamera()
+            } else if (isLifecyclePaused) {
+                nativeCameraEngine.suspendForBackground()
             }
             return@DisposableEffect onDispose { }
         }
@@ -505,13 +570,18 @@ fun CameraScreen(
             performanceProfile = performanceConfig.effectiveProfile,
             manualControls = uiState.manualControls,
             flashEnabled = uiState.flashEnabled,
+            zoomMode = uiState.zoomMode,
+            requestedOverallZoom = uiState.zoomRatio,
+            sensorRelativeZoom = uiState.sensorRelativeZoom,
+            useLogicalZoom = uiState.useLogicalZoom,
+            zoomSelectionReason = uiState.zoomSelectionReason,
             callbacks = object : NativeCamera2Callbacks {
                 override fun onLensOpening(lens: PhysicalCameraLens) {
                     viewModel.onLensOpening(lens)
                 }
 
                 override fun onLensReady(lens: PhysicalCameraLens, previewSize: Size, stillSize: Size) {
-                    viewModel.onLensStreamReady(lens)
+                    viewModel.onLensStreamReady(lens, stillSize)
                 }
 
                 override fun onVerificationUpdated(state: LensVerificationState) {
@@ -554,6 +624,26 @@ fun CameraScreen(
             nativeCameraEngine.updateControls(
                 controls = uiState.manualControls,
                 flashEnabled = uiState.flashEnabled
+            )
+        }
+    }
+
+    // Live-apply Smart Hybrid / Digital zoom updates on the open sensor without session teardown
+    LaunchedEffect(
+        uiState.zoomMode,
+        uiState.zoomRatio,
+        uiState.sensorRelativeZoom,
+        uiState.useLogicalZoom,
+        uiState.zoomSelectionReason,
+        fallbackToPreviewView
+    ) {
+        if (!fallbackToPreviewView && hasCameraPermission && activeLens != null && !uiState.isSwitchingLens) {
+            nativeCameraEngine.updateZoom(
+                zoomMode = uiState.zoomMode,
+                requestedOverallZoom = uiState.zoomRatio,
+                sensorRelativeZoom = uiState.sensorRelativeZoom,
+                useLogicalZoom = uiState.useLogicalZoom,
+                selectionReason = uiState.zoomSelectionReason
             )
         }
     }
@@ -730,6 +820,12 @@ fun CameraScreen(
 
                 val currentRot = context.getSystemService(DisplayManager::class.java)
                     ?.getDisplay(Display.DEFAULT_DISPLAY)?.rotation ?: Surface.ROTATION_0
+                val effectiveDeviceCwDegrees = physicalDeviceOrientationDegrees
+                    ?: ImageOrientationNormalizer.surfaceRotationToDeviceCwDegrees(currentRot)
+                val capturedInLandscape = effectiveDeviceCwDegrees == 90 || effectiveDeviceCwDegrees == 270
+                val effectiveCaptureRotation = ImageOrientationNormalizer.deviceCwDegreesToSurfaceRotation(
+                    effectiveDeviceCwDegrees
+                )
 
                 if (usingNativeEngine) {
                     nativeCameraEngine.captureStillPhoto(
@@ -738,9 +834,10 @@ fun CameraScreen(
                         flashEnabled = uiState.flashEnabled,
                         mirrorHorizontal = mirrorSelfie,
                         displayRotation = currentRot,
+                        deviceOrientationDegrees = physicalDeviceOrientationDegrees,
                         onSuccess = { outcome ->
                             screenFlashActive = false
-                            viewModel.onRealCaptureSaved(outcome.jpegFile)
+                            viewModel.onRealCaptureSaved(outcome.jpegFile, capturedInLandscape)
                         },
                         onError = { errMsg ->
                             screenFlashActive = false
@@ -756,7 +853,7 @@ fun CameraScreen(
                         viewModel.onCaptureFailed("Camera not ready.")
                         return@launch
                     }
-                    capture.targetRotation = currentRot
+                    capture.targetRotation = effectiveCaptureRotation
                     val metadata = ImageCapture.Metadata().apply {
                         isReversedHorizontal = mirrorSelfie
                     }
@@ -770,7 +867,7 @@ fun CameraScreen(
                         object : ImageCapture.OnImageSavedCallback {
                             override fun onImageSaved(outputFileResults: ImageCapture.OutputFileResults) {
                                 screenFlashActive = false
-                                viewModel.onRealCaptureSaved(outFile)
+                                viewModel.onRealCaptureSaved(outFile, capturedInLandscape)
                             }
 
                             override fun onError(exception: ImageCaptureException) {
@@ -830,10 +927,20 @@ fun CameraScreen(
         }
     }
 
-    // Dynamic DisplayCutout metrics for the current screen size & cutout shape
+    // Restore immersive fullscreen cleanly after sheet dismissal, permission dialog, lens/frame switch, or rotation
+    RestoreImmersiveFullscreenEffect(
+        showPresetBrowser,
+        hasCameraPermission,
+        uiState.activePhysicalLens?.id,
+        uiState.selectedFormat,
+        displayRotation
+    )
+
+    // Dynamic DisplayCutout metrics for true immersive fullscreen (zero status-bar overlap & zero transient jump)
     val cutoutMetrics = rememberCameraCutoutMetrics(
         containerWidthPx = rootContainerSize.width,
-        containerHeightPx = rootContainerSize.height
+        containerHeightPx = rootContainerSize.height,
+        immersiveFullscreen = true
     )
     val topClearanceDp = with(density) { cutoutMetrics.topClearancePx.toDp() }
 
@@ -857,8 +964,12 @@ fun CameraScreen(
                 .widthIn(max = 640.dp)
                 .align(Alignment.Center)
                 .padding(top = topClearanceDp)
-                .navigationBarsPadding()
-                .padding(horizontal = 16.dp, vertical = 2.dp),
+                .windowInsetsPadding(
+                    WindowInsets.displayCutout.only(
+                        WindowInsetsSides.Horizontal + WindowInsetsSides.Bottom
+                    )
+                )
+                .padding(start = 16.dp, end = 16.dp, top = 2.dp, bottom = 8.dp),
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
             // Top vintage instant camera control bar
@@ -968,12 +1079,20 @@ fun CameraScreen(
                                 active = hasCameraPermission && uiState.cameraUnavailableError == null,
                                 activeColor = if (uiState.isCapturing) MustardGold else TerracottaCoral
                             )
+                            val isCameraUiLandscape = displayRotation == Surface.ROTATION_90 ||
+                                displayRotation == Surface.ROTATION_270
+                            val formatReadoutLabel = if (uiState.selectedFormat == PhotoFormat.STANDARD_PHOTO) {
+                                "${uiState.selectedFormat.shortLabel.uppercase(Locale.US)} ${uiState.standardAspectRatio.readoutLabel(isCameraUiLandscape)}"
+                            } else {
+                                uiState.selectedFormat.shortLabel.uppercase(Locale.US)
+                            }
                             Text(
-                                text = "${uiState.selectedFormat.shortLabel.uppercase(Locale.US)} • ${uiState.selectedPreset.name.uppercase(Locale.US)}",
+                                text = "$formatReadoutLabel • ${uiState.selectedPreset.name.uppercase(Locale.US)}",
                                 fontFamily = JetBrainsMonoFamily,
                                 fontSize = 11.sp,
                                 color = Color(0xFFE7DDD1),
-                                maxLines = 1
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
                             )
                         }
                         Row(
@@ -1043,9 +1162,9 @@ fun CameraScreen(
                                     )
                                 }
                             }
-                            uiState.activePhysicalLens?.let { lens ->
+                            uiState.activePhysicalLens?.let {
                                 Text(
-                                    text = lens.selectorLabel(uiState.lensDisplayMode),
+                                    text = uiState.currentZoomReadout,
                                     fontFamily = JetBrainsMonoFamily,
                                     fontSize = 11.sp,
                                     fontWeight = FontWeight.SemiBold,
@@ -1107,12 +1226,21 @@ fun CameraScreen(
                             }
 
                             else -> {
-                                val previewAspect = when (uiState.selectedFormat) {
-                                    PhotoFormat.SQUARE_INSTANT -> 1f
-                                    PhotoFormat.MINI_POLAROID,
-                                    PhotoFormat.STANDARD_PHOTO -> 0.75f
-                                    PhotoFormat.VERTICAL_STRIP -> 0.62f
-                                }
+                                val isCameraUiLandscape = displayRotation == Surface.ROTATION_90 ||
+                                    displayRotation == Surface.ROTATION_270
+                                val targetPreviewAspect = uiState.selectedFormat.frameConfig.resolveViewfinderAspectRatio(
+                                    standardAspectRatio = uiState.standardAspectRatio,
+                                    nativeSensorAspectRatio = uiState.activeNativeSensorAspectRatio,
+                                    isLandscape = isCameraUiLandscape
+                                )
+                                val previewAspect by animateFloatAsState(
+                                    targetValue = targetPreviewAspect,
+                                    animationSpec = spring(
+                                        dampingRatio = 0.85f,
+                                        stiffness = Spring.StiffnessMediumLow
+                                    ),
+                                    label = "viewfinderAspectRatio"
+                                )
                                 val maxW = maxWidth
                                 val maxH = maxHeight
                                 val frameModifier = if (maxW / maxH > previewAspect) {
@@ -1126,15 +1254,15 @@ fun CameraScreen(
                                 }
 
                                 val swipeThresholdPx = with(density) { 64.dp.toPx() }
-                                val allowOpticalPinch = uiState.activePhysicalLens?.isVariableOpticalZoom == true
+                                val allowPinchZoom = uiState.supportsZoom
                                 Box(
                                     modifier = frameModifier
                                         .onSizeChanged { viewfinderSizePx = it }
                                         .clip(RoundedCornerShape(14.dp))
-                                        .pointerInput(allowOpticalPinch, uiState.activePhysicalLens?.id) {
-                                            // STRICT HARDWARE-ONLY OPTICAL ZOOM:
-                                            // Disable continuous digital pinch-to-zoom; allow optical pinch ONLY on real variable-optical lenses
-                                            if (!allowOpticalPinch) return@pointerInput
+                                        .pointerInput(allowPinchZoom, uiState.zoomMode, uiState.activeFacingKind) {
+                                            // Adaptive Hybrid Zoom: smooth continuous pinch-to-zoom in Smart Hybrid mode
+                                            // (front & rear independently), or strictly optical variable zoom in Optical Only mode.
+                                            if (!allowPinchZoom) return@pointerInput
                                             detectTransformGestures { _, _, zoomChange, _ ->
                                                 if (zoomChange != 1f) {
                                                     viewModel.scaleZoomBy(zoomChange)
@@ -1367,7 +1495,7 @@ fun CameraScreen(
                                     }
                                 }
 
-                                // Dynamic Hardware-Only Optical Lens Selector (plus optional developer-only Emulator Preview Mode)
+                                // Dynamic Optical-First Hybrid Zoom & Lens Selector (plus optional developer-only Emulator Preview Mode)
                                 if (!fallbackToPreviewView && (uiState.visibleOpticalLenses.isNotEmpty() || uiState.isEmulatorLensDemoActive)) {
                                     OpticalLensSelectorBar(
                                         verifiedLenses = uiState.visibleOpticalLenses,
@@ -1379,6 +1507,17 @@ fun CameraScreen(
                                         onSelectLens = { viewModel.selectPhysicalLens(it) },
                                         onToggleDisplayMode = { viewModel.toggleLensDisplayMode() },
                                         onVariableFocalChanged = { viewModel.updateVariableOpticalFocalLength(it) },
+                                        zoomStops = uiState.zoomStops,
+                                        currentZoomRatio = uiState.zoomRatio,
+                                        minZoomRatio = uiState.activeZoomRange.minZoom,
+                                        maxZoomRatio = uiState.activeZoomRange.maxZoom,
+                                        zoomMode = uiState.zoomMode,
+                                        activeZoomKind = uiState.activeZoomKind,
+                                        effectiveEquivalentFocalMm = uiState.effectiveEquivalentFocalMm,
+                                        isZoomDialExpanded = uiState.isZoomDialExpanded,
+                                        onSelectZoomStop = { viewModel.selectZoomStop(it) },
+                                        onZoomSliderChanged = { viewModel.selectZoomLevel(it, playFeedback = false) },
+                                        onToggleZoomDial = { viewModel.toggleZoomDialExpanded() },
                                         isEmulatorDemoActive = uiState.isEmulatorLensDemoActive,
                                         selectedEmulatorDemoLens = uiState.selectedEmulatorDemoLens,
                                         onSelectEmulatorDemoLens = { viewModel.selectEmulatorDemoLens(it) },
@@ -1407,6 +1546,21 @@ fun CameraScreen(
                                 modifier = Modifier.padding(top = 6.dp)
                             )
                         }
+                    }
+
+                    // Triple Shot Photo Booth compact progress bar & shot controls (strictly non-obstructive below live viewfinder)
+                    AnimatedVisibility(visible = uiState.isTripleShotModeActive) {
+                        TripleShotBoothHud(
+                            slots = uiState.tripleShotSlots,
+                            activeTargetSlotIndex = uiState.nextTripleShotSlotIndex,
+                            retakeSlotIndex = uiState.activeRetakeSlotIndex,
+                            isCapturing = uiState.isCapturing,
+                            onTapSlot = { viewModel.toggleRetakeTripleShotSlot(it) },
+                            onRetakeLast = { viewModel.retakeLastTripleShot() },
+                            onRequestRestart = { viewModel.requestRestartTripleShot() },
+                            onRequestCancel = { viewModel.requestCancelTripleShot() },
+                            modifier = Modifier.padding(top = 6.dp)
+                        )
                     }
 
                     Spacer(modifier = Modifier.height(6.dp))
@@ -1450,77 +1604,105 @@ fun CameraScreen(
 
             Spacer(modifier = Modifier.height(3.dp))
 
-            // Evenly distributed 4-pill Photo Format Selector Bar (Mini, Square, Strip, Standard)
-            val formats = remember { PhotoFormat.entries }
-            Row(
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                formats.forEach { format ->
-                    val selected = uiState.selectedFormat == format
-                    val interactionSource = remember(format.name) { MutableInteractionSource() }
-                    val isPressed by interactionSource.collectIsPressedAsState()
-                    val pillScale by animateFloatAsState(
-                        targetValue = if (isPressed) 0.95f else 1f,
-                        animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
-                        label = "formatPillScale_${format.name}"
-                    )
-                    val containerColor by animateColorAsState(
-                        targetValue = if (selected) EspressoCharcoal else MaterialTheme.colorScheme.surfaceContainerLowest,
-                        animationSpec = tween(durationMillis = 180),
-                        label = "formatPillBg_${format.name}"
-                    )
-                    val contentColor by animateColorAsState(
-                        targetValue = if (selected) PaperIvory else MaterialTheme.colorScheme.onSurface,
-                        animationSpec = tween(durationMillis = 180),
-                        label = "formatPillText_${format.name}"
-                    )
-                    val borderColor by animateColorAsState(
-                        targetValue = if (selected) EspressoCharcoal else MaterialTheme.colorScheme.outline,
-                        animationSpec = tween(durationMillis = 180),
-                        label = "formatPillBorder_${format.name}"
-                    )
+            // Contextual Strip Capture Mode selector (Single Shot | Triple Shot) shown ONLY when Strip frame is active
+            AnimatedVisibility(visible = uiState.selectedFormat == PhotoFormat.VERTICAL_STRIP) {
+                StripCaptureModePillSelector(
+                    selectedMode = uiState.stripCaptureMode,
+                    onSelectMode = { viewModel.selectStripCaptureMode(it) },
+                    modifier = Modifier.padding(bottom = 2.dp)
+                )
+            }
 
-                    Box(
-                        contentAlignment = Alignment.Center,
-                        modifier = Modifier
-                            .weight(1f)
-                            .minimumInteractiveComponentSize()
-                            .heightIn(min = 48.dp)
-                            .clickable(
-                                interactionSource = interactionSource,
-                                indication = null,
-                                onClick = { viewModel.selectFormat(format) }
-                            )
-                            .testTag("format_chip_${format.name.lowercase(Locale.US)}")
-                    ) {
+            // Contextual Standard Aspect Ratio selector (3:4 | 9:16 | 2:3 | 1:1 | Original) shown ONLY in Standard mode
+            AnimatedVisibility(visible = uiState.selectedFormat.frameConfig.supportsStandardAspectRatioSelector) {
+                StandardAspectRatioSelector(
+                    selectedRatio = uiState.standardAspectRatio,
+                    onSelectRatio = { viewModel.selectStandardAspectRatio(it) },
+                    enabled = !uiState.isCapturing,
+                    modifier = Modifier.padding(bottom = 2.dp)
+                )
+            }
+
+            // Evenly distributed 5-pill Photo Format Selector Bar (Classic, Mini, Square, Strip, Standard)
+            val formats = remember { PhotoFormat.entries }
+            BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
+                val isCompactSelectorWidth = maxWidth < 360.dp
+                val pillSpacing = if (isCompactSelectorWidth) 4.dp else 5.dp
+                val pillTextSize = if (isCompactSelectorWidth) 10.5.sp else 11.5.sp
+                val pillHorizontalPadding = if (isCompactSelectorWidth) 2.dp else 4.dp
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(pillSpacing),
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    formats.forEach { format ->
+                        val selected = uiState.selectedFormat == format
+                        val interactionSource = remember(format.name) { MutableInteractionSource() }
+                        val isPressed by interactionSource.collectIsPressedAsState()
+                        val pillScale by animateFloatAsState(
+                            targetValue = if (isPressed) 0.95f else 1f,
+                            animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
+                            label = "formatPillScale_${format.name}"
+                        )
+                        val containerColor by animateColorAsState(
+                            targetValue = if (selected) EspressoCharcoal else MaterialTheme.colorScheme.surfaceContainerLowest,
+                            animationSpec = tween(durationMillis = 180),
+                            label = "formatPillBg_${format.name}"
+                        )
+                        val contentColor by animateColorAsState(
+                            targetValue = if (selected) PaperIvory else MaterialTheme.colorScheme.onSurface,
+                            animationSpec = tween(durationMillis = 180),
+                            label = "formatPillText_${format.name}"
+                        )
+                        val borderColor by animateColorAsState(
+                            targetValue = if (selected) EspressoCharcoal else MaterialTheme.colorScheme.outline,
+                            animationSpec = tween(durationMillis = 180),
+                            label = "formatPillBorder_${format.name}"
+                        )
+
                         Box(
                             contentAlignment = Alignment.Center,
                             modifier = Modifier
-                                .fillMaxWidth()
-                                .height(34.dp)
-                                .scale(pillScale)
-                                .clip(RoundedCornerShape(50))
-                                .background(containerColor)
-                                .border(
-                                    width = 1.dp,
-                                    color = borderColor,
-                                    shape = RoundedCornerShape(50)
+                                .weight(1f)
+                                .minimumInteractiveComponentSize()
+                                .heightIn(min = 48.dp)
+                                .clickable(
+                                    interactionSource = interactionSource,
+                                    indication = null,
+                                    onClick = { viewModel.selectFormat(format) }
                                 )
-                                .indication(interactionSource, ripple(bounded = true))
-                                .padding(horizontal = 6.dp)
+                                .testTag("format_chip_${format.name.lowercase(Locale.US)}")
                         ) {
-                            Text(
-                                text = format.shortLabel,
-                                style = MaterialTheme.typography.labelMedium.copy(fontSize = 12.sp),
-                                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
-                                color = contentColor,
-                                maxLines = 1,
-                                softWrap = false,
-                                overflow = TextOverflow.Ellipsis,
-                                textAlign = TextAlign.Center
-                            )
+                            Box(
+                                contentAlignment = Alignment.Center,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(34.dp)
+                                    .scale(pillScale)
+                                    .clip(RoundedCornerShape(50))
+                                    .background(containerColor)
+                                    .border(
+                                        width = 1.dp,
+                                        color = borderColor,
+                                        shape = RoundedCornerShape(50)
+                                    )
+                                    .indication(interactionSource, ripple(bounded = true))
+                                    .padding(horizontal = pillHorizontalPadding)
+                            ) {
+                                Text(
+                                    text = format.shortLabel,
+                                    style = MaterialTheme.typography.labelMedium.copy(
+                                        fontSize = pillTextSize,
+                                        letterSpacing = (-0.2).sp
+                                    ),
+                                    fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                                    color = contentColor,
+                                    maxLines = 1,
+                                    softWrap = false,
+                                    overflow = TextOverflow.Ellipsis,
+                                    textAlign = TextAlign.Center
+                                )
+                            }
                         }
                     }
                 }
@@ -1690,7 +1872,6 @@ fun CameraScreen(
             hostState = snackbarHostState,
             modifier = Modifier
                 .align(Alignment.BottomCenter)
-                .navigationBarsPadding()
                 .padding(bottom = 16.dp)
         )
 
@@ -1707,6 +1888,14 @@ fun CameraScreen(
                 onSelectPreset = { viewModel.selectPreset(it) },
                 onToggleFavorite = { viewModel.toggleFavoritePreset(it) },
                 onDismiss = { showPresetBrowser = false }
+            )
+        }
+
+        if (uiState.pendingStripDiscardAction != null) {
+            DiscardTripleShotDialog(
+                capturedCount = uiState.tripleShotCapturedCount,
+                onConfirmDiscard = { viewModel.confirmPendingStripDiscard() },
+                onDismiss = { viewModel.dismissPendingStripDiscard() }
             )
         }
     }

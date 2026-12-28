@@ -2,6 +2,8 @@ package com.example.performance
 
 import android.app.ActivityManager
 import android.content.Context
+import android.os.Build
+import android.os.PowerManager
 import androidx.compose.runtime.Immutable
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -55,12 +57,23 @@ enum class EffectivePerformanceProfile(val displayName: String) {
     LOW_MEMORY("Low Memory")
 }
 
+/**
+ * Normalized Android thermal pressure state derived from [PowerManager.getCurrentThermalStatus].
+ */
+enum class ThermalProtectionLevel {
+    NONE,
+    MODERATE,
+    SEVERE
+}
+
 @Immutable
 data class PerformanceConfig(
     val selectedMode: PerformanceProfileMode = PerformanceProfileMode.AUTO,
     val effectiveProfile: EffectivePerformanceProfile = EffectivePerformanceProfile.BALANCED,
     val totalRamMb: Long = 6144L,
     val isLowRamDevice: Boolean = false,
+    val isPowerSaveActive: Boolean = false,
+    val thermalProtectionLevel: ThermalProtectionLevel = ThermalProtectionLevel.NONE,
     val ejectionPreviewMaxDim: Int = 900,
     val editorPreviewMaxDim: Int = 1024,
     val galleryThumbnailPx: Int = 380,
@@ -79,18 +92,28 @@ data class PerformanceConfig(
 )
 
 /**
- * Adaptive device-aware memory and performance policy manager.
+ * Adaptive device-aware memory, Battery Saver, and thermal performance policy manager.
  */
 class PerformanceManager(context: Context) {
 
     private val appContext = context.applicationContext
     private val hardwareInfo: HardwareMemoryInfo = inspectHardwareMemory(appContext)
 
+    private var selectedMode: PerformanceProfileMode = PerformanceProfileMode.AUTO
+    private var isPowerSaveActive: Boolean = readPowerSaveMode(appContext)
+    private var thermalProtectionLevel: ThermalProtectionLevel = readThermalProtectionLevel(appContext)
+    private var thermalStatusListener: Any? = null
+
+    val isThermalListenerRegistered: Boolean
+        get() = thermalStatusListener != null
+
     private val _config = MutableStateFlow(
         buildConfig(
-            mode = PerformanceProfileMode.AUTO,
+            mode = selectedMode,
             totalRamBytes = hardwareInfo.totalRamBytes,
-            isLowRamDevice = hardwareInfo.isLowRamDevice
+            isLowRamDevice = hardwareInfo.isLowRamDevice,
+            isPowerSaveMode = isPowerSaveActive,
+            thermalProtectionLevel = thermalProtectionLevel
         )
     )
     val config: StateFlow<PerformanceConfig> = _config.asStateFlow()
@@ -98,14 +121,89 @@ class PerformanceManager(context: Context) {
     val current: PerformanceConfig get() = _config.value
 
     fun updateMode(mode: PerformanceProfileMode) {
+        selectedMode = mode
+        isPowerSaveActive = readPowerSaveMode(appContext)
+        thermalProtectionLevel = readThermalProtectionLevel(appContext)
+        recomputeConfig()
+    }
+
+    /**
+     * Refreshes Android Battery Saver and thermal state (e.g., on foreground resume) so RetroGrade
+     * automatically curtails ambient animations and GPU overhead when power/thermal pressure rises.
+     */
+    fun refreshPowerSaveState(context: Context = appContext) {
+        val nextPowerSave = readPowerSaveMode(context)
+        val nextThermal = readThermalProtectionLevel(context)
+        if (nextPowerSave != isPowerSaveActive || nextThermal != thermalProtectionLevel) {
+            isPowerSaveActive = nextPowerSave
+            thermalProtectionLevel = nextThermal
+            recomputeConfig()
+        }
+    }
+
+    /**
+     * Registers a foreground-only Android thermal status listener (API 29+) and refreshes
+     * Battery Saver + thermal status immediately. Must be paired with [stopBackgroundMonitoring].
+     */
+    fun startForegroundMonitoring(context: Context = appContext) {
+        refreshPowerSaveState(context)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && thermalStatusListener == null) {
+            val pm = context.getSystemService(PowerManager::class.java) ?: return
+            val listener = PowerManager.OnThermalStatusChangedListener { status ->
+                val nextLevel = mapThermalStatus(status)
+                if (nextLevel != thermalProtectionLevel) {
+                    thermalProtectionLevel = nextLevel
+                    recomputeConfig()
+                }
+            }
+            runCatching {
+                pm.addThermalStatusListener(listener)
+                thermalStatusListener = listener
+            }
+        }
+    }
+
+    /**
+     * Unregisters the Android thermal status listener immediately when the app enters the
+     * background so ZERO system callbacks wake the app while minimized or locked.
+     */
+    fun stopBackgroundMonitoring(context: Context = appContext) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            val listener = thermalStatusListener as? PowerManager.OnThermalStatusChangedListener
+            if (listener != null) {
+                runCatching {
+                    context.getSystemService(PowerManager::class.java)
+                        ?.removeThermalStatusListener(listener)
+                }
+                thermalStatusListener = null
+            }
+        }
+    }
+
+    private fun recomputeConfig() {
         val next = buildConfig(
-            mode = mode,
+            mode = selectedMode,
             totalRamBytes = hardwareInfo.totalRamBytes,
-            isLowRamDevice = hardwareInfo.isLowRamDevice
+            isLowRamDevice = hardwareInfo.isLowRamDevice,
+            isPowerSaveMode = isPowerSaveActive,
+            thermalProtectionLevel = thermalProtectionLevel
         )
         if (_config.value != next) {
             _config.value = next
         }
+    }
+
+    private fun readPowerSaveMode(context: Context): Boolean = runCatching {
+        context.getSystemService(PowerManager::class.java)?.isPowerSaveMode == true
+    }.getOrDefault(false)
+
+    private fun readThermalProtectionLevel(context: Context): ThermalProtectionLevel {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return ThermalProtectionLevel.NONE
+        val status = runCatching {
+            context.getSystemService(PowerManager::class.java)?.currentThermalStatus
+                ?: PowerManager.THERMAL_STATUS_NONE
+        }.getOrDefault(PowerManager.THERMAL_STATUS_NONE)
+        return mapThermalStatus(status)
     }
 
     data class HardwareMemoryInfo(
@@ -117,6 +215,12 @@ class PerformanceManager(context: Context) {
     companion object {
         private const val FOUR_GB_BYTES = 4L * 1024L * 1024L * 1024L
         private const val SIX_GB_BYTES = 6L * 1024L * 1024L * 1024L
+
+        fun mapThermalStatus(status: Int): ThermalProtectionLevel = when {
+            status >= PowerManager.THERMAL_STATUS_SEVERE -> ThermalProtectionLevel.SEVERE
+            status >= PowerManager.THERMAL_STATUS_MODERATE -> ThermalProtectionLevel.MODERATE
+            else -> ThermalProtectionLevel.NONE
+        }
 
         fun inspectHardwareMemory(context: Context): HardwareMemoryInfo {
             val am = context.getSystemService(ActivityManager::class.java)
@@ -157,9 +261,19 @@ class PerformanceManager(context: Context) {
         fun buildConfig(
             mode: PerformanceProfileMode,
             totalRamBytes: Long,
-            isLowRamDevice: Boolean
+            isLowRamDevice: Boolean,
+            isPowerSaveMode: Boolean = false,
+            thermalProtectionLevel: ThermalProtectionLevel = ThermalProtectionLevel.NONE
         ): PerformanceConfig {
-            val effective = resolveEffectiveProfile(mode, totalRamBytes, isLowRamDevice)
+            val baseEffective = resolveEffectiveProfile(mode, totalRamBytes, isLowRamDevice)
+            val effective = when {
+                isPowerSaveMode || thermalProtectionLevel == ThermalProtectionLevel.SEVERE ->
+                    EffectivePerformanceProfile.LOW_MEMORY
+                thermalProtectionLevel == ThermalProtectionLevel.MODERATE &&
+                    baseEffective == EffectivePerformanceProfile.BALANCED ->
+                    EffectivePerformanceProfile.PERFORMANCE
+                else -> baseEffective
+            }
             val ramMb = (totalRamBytes / (1024L * 1024L)).coerceAtLeast(512L)
             return when (effective) {
                 EffectivePerformanceProfile.BALANCED -> PerformanceConfig(
@@ -167,6 +281,8 @@ class PerformanceManager(context: Context) {
                     effectiveProfile = effective,
                     totalRamMb = ramMb,
                     isLowRamDevice = isLowRamDevice,
+                    isPowerSaveActive = isPowerSaveMode,
+                    thermalProtectionLevel = thermalProtectionLevel,
                     ejectionPreviewMaxDim = 900,
                     editorPreviewMaxDim = 1024,
                     galleryThumbnailPx = 380,
@@ -189,6 +305,8 @@ class PerformanceManager(context: Context) {
                     effectiveProfile = effective,
                     totalRamMb = ramMb,
                     isLowRamDevice = isLowRamDevice,
+                    isPowerSaveActive = isPowerSaveMode,
+                    thermalProtectionLevel = thermalProtectionLevel,
                     ejectionPreviewMaxDim = 720,
                     editorPreviewMaxDim = 840,
                     galleryThumbnailPx = 320,
@@ -211,6 +329,8 @@ class PerformanceManager(context: Context) {
                     effectiveProfile = effective,
                     totalRamMb = ramMb,
                     isLowRamDevice = isLowRamDevice,
+                    isPowerSaveActive = isPowerSaveMode,
+                    thermalProtectionLevel = thermalProtectionLevel,
                     ejectionPreviewMaxDim = 540,
                     editorPreviewMaxDim = 680,
                     galleryThumbnailPx = 256,

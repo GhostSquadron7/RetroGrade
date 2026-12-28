@@ -6,6 +6,7 @@ import com.example.camera.CameraHardwareStateStore
 import com.example.data.local.PhotoRepository
 import com.example.data.local.SettingsRepository
 import com.example.data.local.SnaporaDatabase
+import com.example.frame.FrameThumbnailCache
 import com.example.imaging.PolaroidImageProcessor
 import com.example.imaging.PresetThumbnailCache
 import com.example.performance.PerformanceManager
@@ -29,6 +30,9 @@ class AppContainer(context: Context) {
     private val presetThumbnailCacheDelegate = lazy { PresetThumbnailCache(appContext) }
     val presetThumbnailCache: PresetThumbnailCache by presetThumbnailCacheDelegate
 
+    private val frameThumbnailCacheDelegate = lazy { FrameThumbnailCache(imageProcessor.frameRenderer) }
+    val frameThumbnailCache: FrameThumbnailCache by frameThumbnailCacheDelegate
+
     private val databaseDelegate = lazy { SnaporaDatabase.getInstance(appContext) }
     val database: SnaporaDatabase by databaseDelegate
 
@@ -51,8 +55,22 @@ class AppContainer(context: Context) {
         if (presetThumbnailCacheDelegate.isInitialized()) {
             presetThumbnailCache.trimCaches()
         }
+        if (frameThumbnailCacheDelegate.isInitialized()) {
+            frameThumbnailCache.trimCaches()
+        }
         if (aggressive && soundAndHapticsDelegate.isInitialized()) {
             soundAndHaptics.trimCaches()
         }
+    }
+
+    /**
+     * Aggressively suspends non-essential audio playback and trims temporary in-memory caches
+     * whenever RetroGrade enters the background, without disturbing in-flight photo saves.
+     */
+    fun suspendBackgroundResources() {
+        if (soundAndHapticsDelegate.isInitialized()) {
+            soundAndHaptics.suspendForBackground()
+        }
+        trimCaches(aggressive = true)
     }
 }

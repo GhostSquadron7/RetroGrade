@@ -15,9 +15,14 @@ import com.example.data.model.FilmFilter
 import com.example.data.model.PhotoEditState
 import com.example.data.model.PhotoFormat
 import com.example.data.model.PolaroidFrameStyle
+import com.example.data.model.StandardAspectRatio
+import com.example.data.model.StripCaptureMode
+import com.example.data.model.StripPanelEditState
+import com.example.imaging.ImageOrientationNormalizer
 import com.example.imaging.PolaroidImageProcessor
 import com.example.preset.PresetRegistry
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.withContext
 import java.io.File
@@ -102,16 +107,20 @@ class PhotoRepository(
         caption: String,
         showDateStamp: Boolean,
         autoExportToGallery: Boolean,
-        presetId: String? = null
-    ): Result<PhotoEntity> = withContext(Dispatchers.IO) {
+        presetId: String? = null,
+        standardAspectRatio: StandardAspectRatio = StandardAspectRatio.DEFAULT,
+        capturedInLandscape: Boolean? = null
+    ): Result<PhotoEntity> = withContext(Dispatchers.IO + NonCancellable) {
         runCatching {
             ensureSufficientStorage()
             val timestamp = System.currentTimeMillis()
-            val decoded = processor.decodeBitmapSafely(originalFile.absolutePath, maxDimension = 2400)
-                ?: error("Could not read captured image file.")
+            val decoded = processor.decodeBitmapSafely(
+                originalFile.absolutePath,
+                maxDimension = format.frameConfig.exportMaxDimensionPx
+            ) ?: error("Could not read captured image file.")
 
             val resolvedPreset = if (!presetId.isNullOrBlank()) {
-                PresetRegistry.findById(presetId)
+                PresetRegistry.findByIdIncludingLegacy(presetId)
             } else {
                 PresetRegistry.fromLegacyFilter(filter)
             }
@@ -121,8 +130,10 @@ class PhotoRepository(
                 presetId = resolvedPreset.id,
                 format = format,
                 frameStyle = frameStyle,
-                caption = caption,
-                showDateStamp = showDateStamp
+                caption = if (format.frameConfig.memoryAreaSpec.supportsCaption) caption else "",
+                showDateStamp = showDateStamp,
+                standardAspectRatio = standardAspectRatio,
+                capturedInLandscape = capturedInLandscape
             )
 
             val renderedFile = File(photosDir, "print_${nextUniqueToken(timestamp)}.jpg")
@@ -164,28 +175,127 @@ class PhotoRepository(
     }
 
     /**
+     * Finalizes a completed Triple Shot strip (3 independent raw photographs with per-shot presets)
+     * into a full-resolution vertical photo strip and persists non-destructive panel metadata in Room.
+     */
+    suspend fun saveTripleShotStrip(
+        panels: List<StripPanelEditState>,
+        frameStyle: PolaroidFrameStyle,
+        caption: String,
+        showDateStamp: Boolean,
+        autoExportToGallery: Boolean
+    ): Result<PhotoEntity> = withContext(Dispatchers.IO + NonCancellable) {
+        runCatching {
+            require(panels.size == 3) { "Triple Shot strip requires exactly 3 captured photos." }
+            ensureSufficientStorage()
+            val timestamp = System.currentTimeMillis()
+            val decodedBitmaps = ArrayList<Bitmap>(3)
+            var rendered: Bitmap? = null
+            val renderedFile = File(photosDir, "print_${nextUniqueToken(timestamp)}.jpg")
+            val primaryPreset = panels.first().resolvedPreset()
+            val editState = PhotoEditState(
+                filter = primaryPreset.legacyFilter,
+                presetId = primaryPreset.id,
+                format = PhotoFormat.VERTICAL_STRIP,
+                frameStyle = frameStyle,
+                caption = caption,
+                showDateStamp = showDateStamp,
+                stripCaptureMode = StripCaptureMode.TRIPLE_SHOT,
+                stripPanels = panels
+            )
+            val width: Int
+            val height: Int
+            try {
+                for (i in 0 until 3) {
+                    val bmp = processor.decodeBitmapSafely(panels[i].originalPath, maxDimension = 2000)
+                        ?: error("Could not read photo ${i + 1} for Triple Shot strip.")
+                    decodedBitmaps.add(bmp)
+                }
+                rendered = processor.renderTripleShotVerticalStrip(
+                    panelSources = decodedBitmaps,
+                    editState = editState,
+                    panelTimestampsMs = panels.map { it.capturedAtMs }
+                )
+                writeHighQualityJpeg(rendered, renderedFile)
+                PhysicalCameraVerifier.copyCameraExifMetadata(File(panels.first().originalPath), renderedFile)
+                width = rendered.width
+                height = rendered.height
+            } finally {
+                for (bmp in decodedBitmaps) {
+                    if (!bmp.isRecycled) bmp.recycle()
+                }
+                if (rendered != null && !rendered.isRecycled) rendered.recycle()
+            }
+
+            val entity = PhotoEntity(
+                originalPath = panels.first().originalPath,
+                renderedPath = renderedFile.absolutePath,
+                caption = caption.trim(),
+                formatName = PhotoFormat.VERTICAL_STRIP.name,
+                frameStyleName = frameStyle.name,
+                filterName = primaryPreset.id,
+                createdAt = timestamp,
+                updatedAt = timestamp,
+                width = width,
+                height = height,
+                editStateJson = editState.toJson()
+            )
+            val id = photoDao.insert(entity)
+            val savedEntity = entity.copy(id = id)
+
+            if (autoExportToGallery) {
+                exportToAndroidGallery(savedEntity)
+            }
+            savedEntity
+        }
+    }
+
+    /**
+     * Imports a replacement photograph selected via Android's zero-permission Photo Picker
+     * into RetroGrade's private photos directory for replacing an individual Triple Shot panel.
+     */
+    suspend fun importReplacementPanelFromUri(uri: Uri): Result<File> = withContext(Dispatchers.IO + NonCancellable) {
+        runCatching {
+            ensureSufficientStorage()
+            val decoded = processor.decodeUriSafely(uri, maxDimension = 2000)
+                ?: error("Unable to open selected replacement image.")
+            val destination = File(photosDir, "orig_panel_${nextUniqueToken()}.jpg")
+            try {
+                writeHighQualityJpeg(decoded, destination)
+            } finally {
+                if (!decoded.isRecycled) decoded.recycle()
+            }
+            destination
+        }
+    }
+
+    /**
      * Imports an image selected through Android's zero-permission Photo Picker into RetroGrade.
      */
     suspend fun importFromUri(
         uri: Uri,
         format: PhotoFormat,
         showDateStamp: Boolean,
-        presetId: String = PresetRegistry.defaultCameraPreset.id
-    ): Result<PhotoEntity> = withContext(Dispatchers.IO) {
+        presetId: String = PresetRegistry.defaultCameraPreset.id,
+        standardAspectRatio: StandardAspectRatio = StandardAspectRatio.DEFAULT
+    ): Result<PhotoEntity> = withContext(Dispatchers.IO + NonCancellable) {
         runCatching {
             ensureSufficientStorage()
             val timestamp = System.currentTimeMillis()
-            val decoded = processor.decodeUriSafely(uri, maxDimension = 2400)
-                ?: error("Unable to open selected image.")
+            val decoded = processor.decodeUriSafely(
+                uri,
+                maxDimension = format.frameConfig.exportMaxDimensionPx
+            ) ?: error("Unable to open selected image.")
 
-            val resolvedPreset = PresetRegistry.findById(presetId)
+            val resolvedPreset = PresetRegistry.findByIdIncludingLegacy(presetId)
             val editState = PhotoEditState(
                 filter = resolvedPreset.legacyFilter,
                 presetId = resolvedPreset.id,
                 format = format,
                 frameStyle = PolaroidFrameStyle.CLASSIC_WHITE,
                 caption = "",
-                showDateStamp = showDateStamp
+                showDateStamp = showDateStamp,
+                standardAspectRatio = standardAspectRatio
             )
 
             val token = nextUniqueToken(timestamp)
@@ -225,49 +335,88 @@ class PhotoRepository(
     }
 
     /**
-     * Saves updated edits from Photo Editor in full resolution, preserving the original photo file.
+     * Saves updated edits from Photo Editor in full resolution, preserving the original photo file(s).
      */
     suspend fun saveEditedPhoto(
         photoId: Long,
         editState: PhotoEditState
-    ): Result<PhotoEntity> = withContext(Dispatchers.IO) {
+    ): Result<PhotoEntity> = withContext(Dispatchers.IO + NonCancellable) {
         runCatching {
             ensureSufficientStorage()
             val existing = photoDao.getById(photoId) ?: error("Photo no longer exists.")
-            val source = processor.decodeBitmapSafely(existing.originalPath, maxDimension = 2400)
-                ?: processor.decodeBitmapSafely(existing.renderedPath, maxDimension = 2400)
-                ?: error("Unable to load original image for full-quality export.")
-
             val newRenderedFile = File(photosDir, "print_${existing.id}_${nextUniqueToken()}.jpg")
             val width: Int
             val height: Int
             var rendered: Bitmap? = null
-            try {
-                rendered = processor.renderFinalPrint(source, editState, existing.createdAt)
-                writeHighQualityJpeg(rendered, newRenderedFile)
-                PhysicalCameraVerifier.copyCameraExifMetadata(File(existing.originalPath), newRenderedFile)
-                width = rendered.width
-                height = rendered.height
-            } finally {
-                if (!source.isRecycled) source.recycle()
-                if (rendered != null && !rendered.isRecycled) rendered.recycle()
+
+            if (editState.isTripleShotStrip) {
+                val panelSources = ArrayList<Bitmap>(3)
+                try {
+                    for (i in 0 until 3) {
+                        val panelPath = editState.stripPanels[i].originalPath
+                        val bmp = processor.decodeBitmapSafely(panelPath, maxDimension = 2000)
+                            ?: processor.decodeBitmapSafely(existing.originalPath, maxDimension = 2000)
+                            ?: error("Unable to load photo ${i + 1} for full-quality strip export.")
+                        panelSources.add(bmp)
+                    }
+                    rendered = processor.renderTripleShotVerticalStrip(
+                        panelSources = panelSources,
+                        editState = editState,
+                        panelTimestampsMs = editState.stripPanels.map { it.capturedAtMs }
+                    )
+                    writeHighQualityJpeg(rendered, newRenderedFile)
+                    PhysicalCameraVerifier.copyCameraExifMetadata(
+                        File(editState.stripPanels.first().originalPath),
+                        newRenderedFile
+                    )
+                    width = rendered.width
+                    height = rendered.height
+                } finally {
+                    for (bmp in panelSources) {
+                        if (!bmp.isRecycled) bmp.recycle()
+                    }
+                    if (rendered != null && !rendered.isRecycled) rendered.recycle()
+                }
+            } else {
+                val source = processor.decodeBitmapSafely(existing.originalPath, maxDimension = 2400)
+                    ?: processor.decodeBitmapSafely(existing.renderedPath, maxDimension = 2400)
+                    ?: error("Unable to load original image for full-quality export.")
+                try {
+                    rendered = processor.renderFinalPrint(source, editState, existing.createdAt)
+                    writeHighQualityJpeg(rendered, newRenderedFile)
+                    PhysicalCameraVerifier.copyCameraExifMetadata(File(existing.originalPath), newRenderedFile)
+                    width = rendered.width
+                    height = rendered.height
+                } finally {
+                    if (!source.isRecycled) source.recycle()
+                    if (rendered != null && !rendered.isRecycled) rendered.recycle()
+                }
             }
 
-            // Remove old rendered file if distinct from original and confined to photosDir
+            val retainedPanelPaths = editState.stripPanels.map { it.originalPath }.toSet()
+
+            // Remove old rendered file if distinct from original(s) and confined to photosDir
             val oldRendered = File(existing.renderedPath)
             if (isAllowedCapturePath(existing.renderedPath) &&
                 oldRendered.exists() &&
-                oldRendered.absolutePath != existing.originalPath
+                oldRendered.absolutePath != existing.originalPath &&
+                oldRendered.absolutePath !in retainedPanelPaths
             ) {
                 oldRendered.delete()
             }
 
             val persistedFilterName = editState.presetId.ifBlank { editState.filter.name }
+            val updatedOriginalPath = if (editState.isTripleShotStrip) {
+                editState.stripPanels.first().originalPath
+            } else {
+                existing.originalPath
+            }
             val updated = existing.copy(
+                originalPath = updatedOriginalPath,
                 renderedPath = newRenderedFile.absolutePath,
                 caption = editState.caption.trim(),
                 formatName = editState.format.name,
-                frameStyleName = editState.frameStyle.name,
+                frameStyleName = editState.frameCustomization.resolvedDefinition().legacyFrameStyle.name,
                 filterName = persistedFilterName,
                 updatedAt = System.currentTimeMillis(),
                 width = width,
@@ -285,11 +434,15 @@ class PhotoRepository(
 
     suspend fun deletePhoto(photo: PhotoEntity) = withContext(Dispatchers.IO) {
         photoDao.deleteById(photo.id)
-        if (isAllowedCapturePath(photo.renderedPath)) {
-            runCatching { File(photo.renderedPath).delete() }
+        val pathsToDelete = buildSet {
+            add(photo.renderedPath)
+            add(photo.originalPath)
+            addAll(PhotoEditState.extractReferencedStripOriginalPaths(photo.editStateJson))
         }
-        if (isAllowedCapturePath(photo.originalPath)) {
-            runCatching { File(photo.originalPath).delete() }
+        pathsToDelete.forEach { path ->
+            if (isAllowedCapturePath(path)) {
+                runCatching { File(path).delete() }
+            }
         }
     }
 
@@ -301,15 +454,20 @@ class PhotoRepository(
     /**
      * Removes leftover .tmp files (older than 60s so active writes are never touched) and
      * orphaned capture JPEGs older than [minAgeMs] that are no longer referenced in Room
-     * (e.g. after an unexpected process kill mid-capture).
+     * (including all Triple Shot strip panel originals and any protected active session paths).
      * Returns the count of deleted orphan files.
      */
     suspend fun cleanupOrphanTempFiles(
-        minAgeMs: Long = 24L * 60L * 60L * 1000L
+        minAgeMs: Long = 24L * 60L * 60L * 1000L,
+        protectedPaths: Set<String> = emptySet()
     ): Int = withContext(Dispatchers.IO) {
         val dir = photosDir
         val files = dir.listFiles() ?: return@withContext 0
         val referencedPaths = photoDao.getAllReferencedPaths().toHashSet()
+        photoDao.getAllEditStateJsons().forEach { json ->
+            referencedPaths.addAll(PhotoEditState.extractReferencedStripOriginalPaths(json))
+        }
+        referencedPaths.addAll(protectedPaths)
         val now = System.currentTimeMillis()
         var removed = 0
         for (file in files) {
@@ -375,6 +533,7 @@ class PhotoRepository(
      * Creates a native Android share intent via FileProvider for any captured/edited print.
      */
     fun buildShareIntent(photo: PhotoEntity): Intent? {
+        if (!isAllowedCapturePath(photo.renderedPath)) return null
         val file = File(photo.renderedPath)
         if (!file.exists()) return null
         val uri = FileProvider.getUriForFile(
@@ -409,6 +568,7 @@ class PhotoRepository(
                 tempFile.copyTo(destination, overwrite = true)
                 tempFile.delete()
             }
+            ImageOrientationNormalizer.ensureNormalExifOrientation(destination)
         } catch (e: Exception) {
             tempFile.delete()
             throw e

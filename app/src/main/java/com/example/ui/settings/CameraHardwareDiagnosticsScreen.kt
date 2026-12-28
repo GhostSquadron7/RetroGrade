@@ -15,12 +15,11 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import com.example.ui.system.immersiveSafeAreaPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
@@ -65,12 +64,16 @@ import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.R
 import com.example.audio.SoundAndHapticsEngine
+import com.example.camera.ActiveZoomKind
 import com.example.camera.CameraDiagnosticsReportBuilder
+import com.example.camera.CameraFacingKind
 import com.example.camera.CameraHardwareInspector
 import com.example.camera.CameraHardwareStateStore
 import com.example.camera.CameraSessionErrorRecord
+import com.example.camera.CameraZoomMode
 import com.example.camera.DeviceHardwareProfile
 import com.example.camera.ExcludedCameraRecord
+import com.example.camera.HybridZoomEngine
 import com.example.camera.LensVerificationState
 import com.example.camera.LensVerificationStatus
 import com.example.camera.LogicalCameraMapping
@@ -107,6 +110,7 @@ fun CameraHardwareDiagnosticsScreen(
     val activeLens by hardwareStateStore.activeLens.collectAsStateWithLifecycle()
     val verificationState by hardwareStateStore.verificationState.collectAsStateWithLifecycle()
     val sessionErrors by hardwareStateStore.sessionErrors.collectAsStateWithLifecycle()
+    val zoomMode by hardwareStateStore.zoomMode.collectAsStateWithLifecycle()
 
     var scannedProfile by remember { mutableStateOf<DeviceHardwareProfile?>(null) }
     var hasCompletedScan by remember { mutableStateOf(false) }
@@ -134,8 +138,7 @@ fun CameraHardwareDiagnosticsScreen(
         modifier = Modifier
             .fillMaxSize()
             .background(MaterialTheme.colorScheme.background)
-            .statusBarsPadding()
-            .navigationBarsPadding()
+            .immersiveSafeAreaPadding()
     ) {
         Column(
             modifier = Modifier.fillMaxSize(),
@@ -228,7 +231,8 @@ fun CameraHardwareDiagnosticsScreen(
                                     profile = profile,
                                     selectedLens = activeLens,
                                     verificationState = verificationState,
-                                    sessionErrors = sessionErrors
+                                    sessionErrors = sessionErrors,
+                                    zoomMode = zoomMode
                                 )
                                 if (intent != null) {
                                     runCatching {
@@ -270,7 +274,8 @@ fun CameraHardwareDiagnosticsScreen(
                                     profile = profile,
                                     selectedLens = activeLens,
                                     verificationState = verificationState,
-                                    sessionErrors = sessionErrors
+                                    sessionErrors = sessionErrors,
+                                    zoomMode = zoomMode
                                 )
                                 val cm = context.getSystemService(ClipboardManager::class.java)
                                 cm?.setPrimaryClip(
@@ -320,9 +325,17 @@ fun CameraHardwareDiagnosticsScreen(
                         val frontRatios = profile.verifiedFrontLenses
                             .joinToString(" • ") { it.magnificationLabel }
                             .ifEmpty { "None" }
+                        val rearRange = profile.zoomRangeForFacing(CameraFacingKind.BACK, CameraZoomMode.SMART_HYBRID)
+                        val frontRange = profile.zoomRangeForFacing(CameraFacingKind.FRONT, CameraZoomMode.SMART_HYBRID)
+                        DiagKeyValueRow("Active Zoom Mode", zoomMode.displayName)
                         DiagKeyValueRow(
                             "Verified Optical Ratios",
                             "Rear: $rearRatios\nFront: $frontRatios"
+                        )
+                        DiagKeyValueRow(
+                            "Supported Zoom Range",
+                            "Rear: ${if (profile.verifiedRearLenses.isEmpty()) "Unavailable" else "${HybridZoomEngine.formatLiveMagnification(rearRange.minZoom)} – ${HybridZoomEngine.formatLiveMagnification(rearRange.maxZoom)}"}\n" +
+                                "Front: ${if (profile.verifiedFrontLenses.isEmpty()) "Unavailable" else "${HybridZoomEngine.formatLiveMagnification(frontRange.minZoom)} – ${HybridZoomEngine.formatLiveMagnification(frontRange.maxZoom)}"}"
                         )
                         DiagKeyValueRow(
                             "Restricted / Inaccessible",
@@ -332,12 +345,12 @@ fun CameraHardwareDiagnosticsScreen(
                         )
                     }
 
-                    // 2. Active Physical Session Telemetry Card
-                    DiagnosticsCard(title = "ACTIVE CAMERA SESSION & VERIFICATION") {
+                    // 2. Active Physical Session & Zoom Telemetry Card
+                    DiagnosticsCard(title = "ACTIVE CAMERA SESSION & ZOOM TELEMETRY") {
                         val selectedLens = activeLens
                         if (selectedLens == null) {
                             Text(
-                                text = "Open the Camera viewfinder to stream live per-frame physical camera verification telemetry.",
+                                text = "Open the Camera viewfinder to stream live per-frame physical camera & hybrid zoom telemetry.",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 modifier = Modifier.padding(14.dp)
@@ -359,21 +372,45 @@ fun CameraHardwareDiagnosticsScreen(
                                 verificationState?.let { state ->
                                     DiagKeyValueRow(
                                         "Active Physical ID",
-                                        state.activePhysicalId ?: "Not reported by HAL",
+                                        state.activePhysicalId ?: "Not reported by HAL (HW-Managed)",
+                                        compact = true
+                                    )
+                                    DiagKeyValueRow(
+                                        "Active Zoom Status",
+                                        "${state.activeZoomKind.displayLabel} [${state.activeZoomKind.badge}]",
+                                        compact = true
+                                    )
+                                    DiagKeyValueRow(
+                                        "Requested / Effective",
+                                        "${HybridZoomEngine.formatLiveMagnification(state.requestedZoomRatio)} → ${HybridZoomEngine.formatLiveMagnification(state.effectiveZoomRatio)}",
                                         compact = true
                                     )
                                     state.reportedFocalLengthMm?.let { fl ->
                                         DiagKeyValueRow(
-                                            "Reported Focal Length",
-                                            String.format(Locale.US, "%.2f mm", fl),
+                                            "Native Focal Length",
+                                            String.format(Locale.US, "%.2f mm", fl) +
+                                                (selectedLens.equivalentFocalLengthMm?.let { " (${it.roundToInt()}mm opt eq)" } ?: ""),
+                                            compact = true
+                                        )
+                                    }
+                                    state.effectiveEquivalentFocalMm?.let { effEq ->
+                                        DiagKeyValueRow(
+                                            "Effective Eq Focal",
+                                            HybridZoomEngine.formatFocalLengthLabel(
+                                                effEq,
+                                                state.activeZoomKind == ActiveZoomKind.OPTICAL
+                                            ),
                                             compact = true
                                         )
                                     }
                                     DiagKeyValueRow(
-                                        "Crop Ratio Check",
+                                        "Sensor Crop Ratio",
                                         String.format(Locale.US, "%.2f×", state.reportedCropRatio),
                                         compact = true
                                     )
+                                    if (state.selectionReason.isNotBlank()) {
+                                        DiagKeyValueRow("Selection Reason", state.selectionReason, compact = true)
+                                    }
                                     Text(
                                         text = state.detailMessage,
                                         fontFamily = JetBrainsMonoFamily,
@@ -732,6 +769,11 @@ private fun LensDiagnosticsCard(
                 compact = true
             )
             DiagKeyValueRow("Max Resolution", lens.capabilities.maxJpegResolutionLabel, compact = true)
+            DiagKeyValueRow(
+                "Digital Zoom Cap",
+                HybridZoomEngine.formatLiveMagnification(lens.capabilities.effectiveMaxSensorZoom),
+                compact = true
+            )
             DiagKeyValueRow("Hardware Level", lens.hardwareLevelLabel, compact = true)
 
             // Feature badges
@@ -743,6 +785,7 @@ private fun LensDiagnosticsCard(
                 CapabilityBadge("RAW DNG", lens.capabilities.supportsRawDng)
                 CapabilityBadge("HEIF", lens.capabilities.supportsHeif)
                 CapabilityBadge("OIS", lens.capabilities.supportsOis)
+                CapabilityBadge("EIS", lens.capabilities.supportsVideoStabilization)
                 CapabilityBadge("MANUAL ISO/S", lens.capabilities.supportsManualSensor)
                 CapabilityBadge("MF", lens.capabilities.supportsManualFocus)
                 CapabilityBadge("FLASH", lens.capabilities.hasFlashUnit)

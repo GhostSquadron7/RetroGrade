@@ -80,6 +80,7 @@ import com.example.data.model.CropPreset
 import com.example.data.model.PhotoEditState
 import com.example.data.model.PhotoFormat
 import com.example.data.model.PolaroidFrameStyle
+import com.example.data.model.StandardAspectRatio
 import com.example.imaging.PresetThumbnailCache
 import com.example.preset.FilmPreset
 import com.example.preset.PresetCategory
@@ -431,111 +432,6 @@ fun AdjustToolPanel(
                     }
                 }
             }
-        }
-    }
-}
-
-@Composable
-fun FramesToolPanel(
-    selectedFormat: PhotoFormat,
-    selectedFrame: PolaroidFrameStyle,
-    showDateStamp: Boolean,
-    onSelectFormat: (PhotoFormat) -> Unit,
-    onSelectFrame: (PolaroidFrameStyle) -> Unit,
-    onToggleDateStamp: () -> Unit
-) {
-    Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .verticalScroll(rememberScrollState())
-            .padding(vertical = 8.dp),
-        verticalArrangement = Arrangement.spacedBy(10.dp)
-    ) {
-        Text(
-            text = "Print Format",
-            style = MaterialTheme.typography.labelMedium,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-            modifier = Modifier.padding(horizontal = 16.dp)
-        )
-        LazyRow(
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-            contentPadding = PaddingValues(horizontal = 16.dp)
-        ) {
-            items(PhotoFormat.entries) { format ->
-                FilterChip(
-                    selected = format == selectedFormat,
-                    onClick = { onSelectFormat(format) },
-                    label = { Text(format.displayName) }
-                )
-            }
-        }
-
-        Text(
-            text = "Polaroid Paper Frame",
-            style = MaterialTheme.typography.labelMedium,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-            modifier = Modifier.padding(horizontal = 16.dp)
-        )
-        LazyRow(
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
-            contentPadding = PaddingValues(horizontal = 16.dp)
-        ) {
-            items(PolaroidFrameStyle.entries) { style ->
-                val selected = style == selectedFrame
-                Column(
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    modifier = Modifier
-                        .minimumInteractiveComponentSize()
-                        .clip(RoundedCornerShape(12.dp))
-                        .clickable { onSelectFrame(style) }
-                        .padding(4.dp)
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .size(40.dp)
-                            .clip(CircleShape)
-                            .background(style.paperComposeColor)
-                            .border(
-                                width = if (selected) 3.dp else 1.dp,
-                                color = if (selected) TerracottaCoral else MaterialTheme.colorScheme.outline,
-                                shape = CircleShape
-                            )
-                    )
-                    Spacer(modifier = Modifier.height(4.dp))
-                    Text(
-                        text = style.displayName.substringBefore(" "),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurface
-                    )
-                }
-            }
-        }
-
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 16.dp),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Icon(
-                    imageVector = Icons.Default.CalendarToday,
-                    contentDescription = null,
-                    tint = MustardGold,
-                    modifier = Modifier.size(18.dp)
-                )
-                Spacer(modifier = Modifier.width(8.dp))
-                Text(
-                    text = "Retro Date Stamp",
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurface
-                )
-            }
-            Switch(
-                checked = showDateStamp,
-                onCheckedChange = { onToggleDateStamp() }
-            )
         }
     }
 }

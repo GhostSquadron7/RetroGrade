@@ -17,6 +17,7 @@ import com.example.camera.LensVerificationState
 import com.example.camera.LensVerificationStatus
 import com.example.camera.PhysicalCameraLens
 import com.example.camera.PhysicalCameraVerifier
+import com.example.data.local.PhotoEntity
 import com.example.data.local.PhotoRepository
 import com.example.data.local.SnaporaDatabase
 import com.example.data.model.CropPreset
@@ -33,6 +34,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
@@ -55,7 +57,7 @@ import kotlin.math.roundToInt
  * 7. Permanent 4-frame set, legacy CLASSIC_POLAROID migration, and Room DB migrations
  */
 @RunWith(RobolectricTestRunner::class)
-@Config(sdk = [34])
+@Config(sdk = [36])
 class RetroGradeFullAuditRegressionTest {
 
     private lateinit var context: Context
@@ -197,6 +199,29 @@ class RetroGradeFullAuditRegressionTest {
         assertFalse(repository.discardCaptureFile(traversalPath))
         assertTrue("External file must remain untouched", outsideFile.exists())
 
+        // Attempting to share outside or traversal paths MUST return null before invoking FileProvider
+        val outsideEntity = PhotoEntity(
+            id = 9001L,
+            originalPath = outsideFile.absolutePath,
+            renderedPath = outsideFile.absolutePath,
+            caption = "External",
+            formatName = PhotoFormat.SQUARE_INSTANT.name,
+            frameStyleName = PolaroidFrameStyle.CLASSIC_WHITE.name,
+            filterName = FilmFilter.ORIGINAL.name,
+            createdAt = 1700000000000L,
+            updatedAt = 1700000000000L,
+            width = 100,
+            height = 100
+        )
+        assertNull(
+            "buildShareIntent must reject direct external file paths",
+            repository.buildShareIntent(outsideEntity)
+        )
+        assertNull(
+            "buildShareIntent must reject relative traversal paths",
+            repository.buildShareIntent(outsideEntity.copy(renderedPath = traversalPath))
+        )
+
         // Valid internal capture file is discarded cleanly
         assertTrue(repository.discardCaptureFile(validInsideFile.absolutePath))
         assertFalse(validInsideFile.exists())
@@ -314,9 +339,9 @@ class RetroGradeFullAuditRegressionTest {
 
     @Test
     fun stressTest_rapidPresetSwitchingAndConsecutiveCaptureEditDeleteCycles() = runTest {
-        // 1. Rapid preset switching across all 41 presets (100 transitions)
+        // 1. Rapid preset switching across all 26 curated presets (100 transitions)
         val presets = PresetRegistry.allPresets
-        assertTrue("Expected >= 40 presets, found ${presets.size}", presets.size >= 40)
+        assertEquals("Expected exact curated 26 presets, found ${presets.size}", 26, presets.size)
         val tiny = createBitmap(32, 32, Bitmap.Config.ARGB_8888).apply {
             Canvas(this).drawColor(Color.rgb(160, 120, 95))
         }
@@ -398,6 +423,7 @@ class RetroGradeFullAuditRegressionTest {
     fun frameSetAndDatabaseMigrations_matchRetroGradeSpecification() {
         assertEquals(
             listOf(
+                PhotoFormat.CLASSIC_POLAROID,
                 PhotoFormat.MINI_POLAROID,
                 PhotoFormat.SQUARE_INSTANT,
                 PhotoFormat.VERTICAL_STRIP,
@@ -406,7 +432,7 @@ class RetroGradeFullAuditRegressionTest {
             PhotoFormat.entries
         )
         assertEquals(PhotoFormat.SQUARE_INSTANT, PhotoFormat.DEFAULT)
-        assertEquals(PhotoFormat.SQUARE_INSTANT, PhotoFormat.fromName("CLASSIC_POLAROID"))
+        assertEquals(PhotoFormat.CLASSIC_POLAROID, PhotoFormat.fromName("CLASSIC_POLAROID"))
         assertEquals(PhotoFormat.SQUARE_INSTANT, PhotoFormat.fromName(null))
         assertNotNull(SnaporaDatabase.MIGRATION_1_2)
         assertNotNull(SnaporaDatabase.MIGRATION_2_3)

@@ -4,7 +4,9 @@ import android.graphics.Rect
 import android.hardware.camera2.CaptureResult
 import android.hardware.camera2.TotalCaptureResult
 import android.os.Build
+import android.util.Size
 import androidx.exifinterface.media.ExifInterface
+import com.example.imaging.ImageOrientationNormalizer
 import java.io.File
 import java.util.Locale
 import kotlin.math.abs
@@ -23,13 +25,23 @@ object PhysicalCameraVerifier {
     private const val FOCAL_LENGTH_TOLERANCE_RATIO = 0.06f
     private const val MAX_ALLOWED_HARDWARE_CROP_RATIO = 1.08f
 
+    private const val LOW_LIGHT_ISO_THRESHOLD = 1600
+    private const val LOW_LIGHT_EXPOSURE_NS_THRESHOLD = 33_000_000L // ~1/30s
+    private const val CLOSE_FOCUS_DIOPTERS_THRESHOLD = 2.0f // <= 50cm
+
     /**
-     * Evaluates a live Camera2 [CaptureResult] against the requested [PhysicalCameraLens].
+     * Evaluates a live Camera2 [CaptureResult] against the requested [PhysicalCameraLens]
+     * and active [CameraZoomMode].
      */
     fun verifyCaptureResult(
         requestedLens: PhysicalCameraLens,
         result: CaptureResult,
-        activeArraySize: Rect?
+        activeArraySize: Rect?,
+        zoomMode: CameraZoomMode = CameraZoomMode.OPTICAL_ONLY,
+        requestedOverallZoom: Float = requestedLens.opticalMagnification,
+        sensorRelativeZoom: Float = 1f,
+        useLogicalZoom: Boolean = requestedLens.routingMode == CameraRoutingMode.LOGICAL_ZOOM_RATIO_VERIFIED,
+        selectionReason: String = ""
     ): LensVerificationState {
         val activePhysicalId = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             runCatching {
@@ -45,6 +57,18 @@ object PhysicalCameraVerifier {
         } else {
             null
         }
+        val iso = runCatching { result.get(CaptureResult.SENSOR_SENSITIVITY) }.getOrNull()
+        val exposureTimeNs = runCatching { result.get(CaptureResult.SENSOR_EXPOSURE_TIME) }.getOrNull()
+        val focusDiopters = runCatching { result.get(CaptureResult.LENS_FOCUS_DISTANCE) }.getOrNull()
+
+        val sceneTelemetry = SceneTelemetrySnapshot(
+            iso = iso,
+            exposureTimeNs = exposureTimeNs,
+            focusDistanceDiopters = focusDiopters,
+            isLowLight = (iso != null && iso >= LOW_LIGHT_ISO_THRESHOLD) ||
+                (exposureTimeNs != null && exposureTimeNs >= LOW_LIGHT_EXPOSURE_NS_THRESHOLD),
+            isCloseFocus = focusDiopters != null && focusDiopters >= CLOSE_FOCUS_DIOPTERS_THRESHOLD
+        )
 
         return evaluateTelemetry(
             requestedLens = requestedLens,
@@ -52,13 +76,21 @@ object PhysicalCameraVerifier {
             reportedFocalLengthMm = reportedFocal,
             cropRegion = cropRegion,
             activeArraySize = activeArraySize,
-            reportedZoomRatio = zoomRatio
+            reportedZoomRatio = zoomRatio,
+            zoomMode = zoomMode,
+            requestedOverallZoom = requestedOverallZoom,
+            sensorRelativeZoom = sensorRelativeZoom,
+            useLogicalZoom = useLogicalZoom,
+            sceneTelemetry = sceneTelemetry,
+            selectionReason = selectionReason
         )
     }
 
     /**
      * Pure deterministic verification evaluator — also used directly by unit tests to validate
-     * genuine physical locking, silent low-light fallbacks, and unauthorized digital cropping.
+     * genuine physical locking, silent low-light fallbacks, unauthorized digital cropping in
+     * Optical Only mode, and transparent optical/hybrid/digital/hardware-managed classification
+     * in Smart Hybrid Zoom mode.
      */
     fun evaluateTelemetry(
         requestedLens: PhysicalCameraLens,
@@ -66,11 +98,15 @@ object PhysicalCameraVerifier {
         reportedFocalLengthMm: Float?,
         cropRegion: Rect?,
         activeArraySize: Rect?,
-        reportedZoomRatio: Float?
+        reportedZoomRatio: Float?,
+        zoomMode: CameraZoomMode = CameraZoomMode.OPTICAL_ONLY,
+        requestedOverallZoom: Float = requestedLens.opticalMagnification,
+        sensorRelativeZoom: Float = 1f,
+        useLogicalZoom: Boolean = requestedLens.routingMode == CameraRoutingMode.LOGICAL_ZOOM_RATIO_VERIFIED,
+        sceneTelemetry: SceneTelemetrySnapshot = SceneTelemetrySnapshot(),
+        selectionReason: String = ""
     ): LensVerificationState {
         val cropRatio = computeCropRatio(cropRegion, activeArraySize)
-
-        // 1. Check active physical ID mismatch (classic OEM silent low-light/macro fallback)
         val hasActiveIdTelemetry = !activePhysicalId.isNullOrBlank()
         val physicalIdMatches = if (hasActiveIdTelemetry) {
             activePhysicalId == requestedLens.physicalCameraId
@@ -79,7 +115,6 @@ object PhysicalCameraVerifier {
                 requestedLens.routingMode == CameraRoutingMode.LOGICAL_PHYSICAL_STREAM
         }
 
-        // 2. Check reported physical focal length matches one of the requested lens's native focal lengths
         val focalMatches = if (reportedFocalLengthMm != null && reportedFocalLengthMm > 0.1f) {
             requestedLens.focalLengthsMm.any { expected ->
                 abs(reportedFocalLengthMm - expected) <= (expected * FOCAL_LENGTH_TOLERANCE_RATIO).coerceAtLeast(0.15f)
@@ -88,54 +123,156 @@ object PhysicalCameraVerifier {
             true
         }
 
-        // 3. Check for unauthorized digital crop simulating optical zoom
-        val digitalCropDetected = when (requestedLens.routingMode) {
-            CameraRoutingMode.DIRECT_PHYSICAL,
-            CameraRoutingMode.LOGICAL_PHYSICAL_STREAM -> {
-                cropRatio > MAX_ALLOWED_HARDWARE_CROP_RATIO ||
-                    (reportedZoomRatio != null && reportedZoomRatio > MAX_ALLOWED_HARDWARE_CROP_RATIO)
-            }
-            CameraRoutingMode.LOGICAL_ZOOM_RATIO_VERIFIED -> {
-                // In logical zoom switching, if physicalId mismatched, the HAL is digitally cropping the wide sensor!
-                !physicalIdMatches
-            }
-            CameraRoutingMode.UNAVAILABLE -> true
-        }
-
-        val silentFallbackDetected = (hasActiveIdTelemetry && !physicalIdMatches) || !focalMatches
-
-        val isVerifiedActive = physicalIdMatches && focalMatches && !digitalCropDetected &&
-            requestedLens.verificationStatus.isAllowedInStrictHardwareMode
-
-        val effectiveStatus = when {
-            !isVerifiedActive && silentFallbackDetected -> LensVerificationStatus.UNVERIFIED_LENS
-            !isVerifiedActive && digitalCropDetected -> LensVerificationStatus.UNVERIFIED_LENS
-            else -> requestedLens.verificationStatus
-        }
-
-        val detail = when {
-            silentFallbackDetected && hasActiveIdTelemetry ->
-                "Sensor switched to ID $activePhysicalId (expected ${requestedLens.physicalCameraId}) — optical telephoto fallback detected"
-            silentFallbackDetected && reportedFocalLengthMm != null ->
-                String.format(
-                    Locale.US,
-                    "Focal mismatch: active %.2fmm vs expected %.2fmm",
-                    reportedFocalLengthMm,
-                    requestedLens.primaryFocalLengthMm
-                )
-            digitalCropDetected ->
-                String.format(Locale.US, "Digital crop detected (%.2f×) — blocked in strict optical mode", cropRatio)
-            isVerifiedActive ->
-                buildString {
-                    append("Physical ID ${activePhysicalId ?: requestedLens.physicalCameraId} verified")
-                    if (reportedFocalLengthMm != null) {
-                        append(String.format(Locale.US, " • %.2fmm", reportedFocalLengthMm))
-                    }
-                    requestedLens.equivalentFocalLengthMm?.let { eq ->
-                        append(" (${eq.roundToInt()}mm eq)")
-                    }
+        val observedSensorZoom = when {
+            reportedZoomRatio != null && reportedZoomRatio.isFinite() && reportedZoomRatio > 0.1f -> {
+                if (useLogicalZoom) {
+                    (reportedZoomRatio / requestedLens.opticalMagnification.coerceAtLeast(0.25f)).coerceAtLeast(1f)
+                } else {
+                    maxOf(reportedZoomRatio, cropRatio)
                 }
-            else -> "Awaiting physical sensor verification"
+            }
+            else -> cropRatio
+        }
+
+        val effectiveOverallZoom = when {
+            useLogicalZoom && reportedZoomRatio != null && reportedZoomRatio.isFinite() && reportedZoomRatio > 0.1f ->
+                reportedZoomRatio
+            zoomMode == CameraZoomMode.OPTICAL_ONLY ->
+                requestedLens.opticalMagnification
+            else ->
+                requestedLens.opticalMagnification * maxOf(observedSensorZoom, sensorRelativeZoom).coerceAtLeast(1f)
+        }
+
+        val effectiveEqFocalMm = requestedLens.equivalentFocalLengthMm?.let { nativeEq ->
+            val relFactor = if (useLogicalZoom && requestedLens.opticalMagnification > 0.1f) {
+                (effectiveOverallZoom / requestedLens.opticalMagnification).coerceAtLeast(0.5f)
+            } else {
+                maxOf(observedSensorZoom, sensorRelativeZoom, 1f)
+            }
+            nativeEq * relFactor
+        }
+
+        val silentFallbackDetected = (hasActiveIdTelemetry && !physicalIdMatches) ||
+            (!useLogicalZoom && !focalMatches)
+
+        if (zoomMode == CameraZoomMode.OPTICAL_ONLY) {
+            val digitalCropDetected = when (requestedLens.routingMode) {
+                CameraRoutingMode.DIRECT_PHYSICAL,
+                CameraRoutingMode.LOGICAL_PHYSICAL_STREAM -> {
+                    cropRatio > MAX_ALLOWED_HARDWARE_CROP_RATIO ||
+                        (reportedZoomRatio != null && reportedZoomRatio > MAX_ALLOWED_HARDWARE_CROP_RATIO)
+                }
+                CameraRoutingMode.LOGICAL_ZOOM_RATIO_VERIFIED -> !physicalIdMatches
+                CameraRoutingMode.UNAVAILABLE -> true
+            }
+
+            val isVerifiedActive = physicalIdMatches && focalMatches && !digitalCropDetected &&
+                requestedLens.verificationStatus.isAllowedInStrictHardwareMode
+
+            val effectiveStatus = when {
+                !isVerifiedActive && silentFallbackDetected -> LensVerificationStatus.UNVERIFIED_LENS
+                !isVerifiedActive && digitalCropDetected -> LensVerificationStatus.UNVERIFIED_LENS
+                else -> requestedLens.verificationStatus
+            }
+
+            val activeKind = when {
+                isVerifiedActive -> ActiveZoomKind.OPTICAL
+                digitalCropDetected -> ActiveZoomKind.DIGITAL
+                else -> ActiveZoomKind.UNVERIFIED
+            }
+
+            val detail = when {
+                silentFallbackDetected && hasActiveIdTelemetry ->
+                    "Sensor switched to ID $activePhysicalId (expected ${requestedLens.physicalCameraId}) — optical telephoto fallback detected"
+                silentFallbackDetected && reportedFocalLengthMm != null ->
+                    String.format(
+                        Locale.US,
+                        "Focal mismatch: active %.2fmm vs expected %.2fmm",
+                        reportedFocalLengthMm,
+                        requestedLens.primaryFocalLengthMm
+                    )
+                digitalCropDetected ->
+                    String.format(Locale.US, "Digital crop detected (%.2f×) — blocked in strict optical mode", cropRatio)
+                isVerifiedActive ->
+                    buildString {
+                        append("Physical ID ${activePhysicalId ?: requestedLens.physicalCameraId} verified")
+                        if (reportedFocalLengthMm != null) {
+                            append(String.format(Locale.US, " • %.2fmm", reportedFocalLengthMm))
+                        }
+                        requestedLens.equivalentFocalLengthMm?.let { eq ->
+                            append(" (${eq.roundToInt()}mm eq)")
+                        }
+                    }
+                else -> "Awaiting physical sensor verification"
+            }
+
+            return LensVerificationState(
+                requestedLensId = requestedLens.id,
+                requestedPhysicalId = requestedLens.physicalCameraId,
+                activePhysicalId = activePhysicalId ?: if (requestedLens.routingMode == CameraRoutingMode.DIRECT_PHYSICAL) {
+                    requestedLens.physicalCameraId
+                } else {
+                    null
+                },
+                reportedFocalLengthMm = reportedFocalLengthMm,
+                reportedCropRatio = cropRatio,
+                isVerifiedActive = isVerifiedActive,
+                silentFallbackDetected = silentFallbackDetected,
+                status = effectiveStatus,
+                detailMessage = detail,
+                requestedZoomRatio = requestedLens.opticalMagnification,
+                effectiveZoomRatio = effectiveOverallZoom,
+                activeZoomKind = activeKind,
+                effectiveEquivalentFocalMm = requestedLens.equivalentFocalLengthMm,
+                sceneTelemetry = sceneTelemetry,
+                selectionReason = selectionReason
+            )
+        }
+
+        // SMART_HYBRID verification: transparently classify Optical vs Hybrid vs Digital vs Hardware-Managed
+        val isNativeOpticalRange = observedSensorZoom <= MAX_ALLOWED_HARDWARE_CROP_RATIO &&
+            sensorRelativeZoom <= MAX_ALLOWED_HARDWARE_CROP_RATIO
+
+        val activeZoomKind = when {
+            useLogicalZoom && !hasActiveIdTelemetry -> ActiveZoomKind.HARDWARE_MANAGED
+            silentFallbackDetected && !useLogicalZoom -> ActiveZoomKind.UNVERIFIED
+            isNativeOpticalRange && physicalIdMatches && focalMatches -> ActiveZoomKind.OPTICAL
+            requestedLens.opticalMagnification > 1.15f || requestedLens.opticalMagnification < 0.90f || useLogicalZoom ->
+                ActiveZoomKind.HYBRID
+            else -> ActiveZoomKind.DIGITAL
+        }
+
+        val isVerifiedActive = when (activeZoomKind) {
+            ActiveZoomKind.OPTICAL,
+            ActiveZoomKind.HYBRID,
+            ActiveZoomKind.DIGITAL -> requestedLens.verificationStatus.isAllowedInStrictHardwareMode && !silentFallbackDetected
+            ActiveZoomKind.HARDWARE_MANAGED -> requestedLens.verificationStatus.isAllowedInStrictHardwareMode
+            ActiveZoomKind.UNVERIFIED -> false
+        }
+
+        val detail = buildString {
+            append(activeZoomKind.displayLabel)
+            append(" • ")
+            append(HybridZoomEngine.formatLiveMagnification(effectiveOverallZoom))
+            val physLabel = activePhysicalId ?: if (requestedLens.routingMode == CameraRoutingMode.DIRECT_PHYSICAL) {
+                requestedLens.physicalCameraId
+            } else {
+                null
+            }
+            if (physLabel != null) {
+                append(" (ID $physLabel)")
+            } else if (activeZoomKind == ActiveZoomKind.HARDWARE_MANAGED) {
+                append(" (HAL-managed)")
+            }
+            if (effectiveEqFocalMm != null) {
+                append(" • ")
+                append(
+                    HybridZoomEngine.formatFocalLengthLabel(
+                        effectiveEqMm = effectiveEqFocalMm,
+                        isNativeOptical = activeZoomKind == ActiveZoomKind.OPTICAL
+                    )
+                )
+            }
         }
 
         return LensVerificationState(
@@ -147,11 +284,17 @@ object PhysicalCameraVerifier {
                 null
             },
             reportedFocalLengthMm = reportedFocalLengthMm,
-            reportedCropRatio = cropRatio,
+            reportedCropRatio = observedSensorZoom,
             isVerifiedActive = isVerifiedActive,
-            silentFallbackDetected = silentFallbackDetected,
-            status = effectiveStatus,
-            detailMessage = detail
+            silentFallbackDetected = silentFallbackDetected && !useLogicalZoom,
+            status = if (isVerifiedActive) requestedLens.verificationStatus else LensVerificationStatus.UNVERIFIED_LENS,
+            detailMessage = detail,
+            requestedZoomRatio = requestedOverallZoom,
+            effectiveZoomRatio = effectiveOverallZoom,
+            activeZoomKind = activeZoomKind,
+            effectiveEquivalentFocalMm = effectiveEqFocalMm,
+            sceneTelemetry = sceneTelemetry,
+            selectionReason = selectionReason
         )
     }
 
@@ -171,9 +314,10 @@ object PhysicalCameraVerifier {
     /**
      * Stamps verified Camera2 optical and exposure EXIF metadata onto the captured JPEG file.
      *
-     * Preserves the HAL's existing EXIF orientation whenever present (since modern OEM HALs
-     * physically rotate JPEG pixels according to [CaptureRequest.JPEG_ORIENTATION] and write
-     * ORIENTATION_NORMAL) so photographs are never double-rotated on decode.
+     * Reconciles raw JPEG pixel dimensions against the configured sensor buffer size, HAL EXIF
+     * tag, and [CaptureResult.JPEG_ORIENTATION] via [ImageOrientationNormalizer] so HALs that
+     * physically rotate pixels (Emulator, Pixel, Samsung, etc.) are NEVER double-rotated, while
+     * HALs that emit unrotated sensor pixels always receive the accurate rotation tag.
      */
     fun stampVerifiedExif(
         file: File,
@@ -181,7 +325,9 @@ object PhysicalCameraVerifier {
         captureResult: TotalCaptureResult?,
         jpegRotationDegrees: Int,
         mirrorHorizontal: Boolean,
-        verificationState: LensVerificationState
+        verificationState: LensVerificationState,
+        sensorBufferSize: Size? = null,
+        rawPixelDimensions: Pair<Int, Int>? = null
     ) {
         runCatching {
             val exif = ExifInterface(file.absolutePath)
@@ -190,12 +336,28 @@ object PhysicalCameraVerifier {
                 ExifInterface.TAG_ORIENTATION,
                 ExifInterface.ORIENTATION_UNDEFINED
             )
+            val resolvedRawDims = rawPixelDimensions ?: ImageOrientationNormalizer.readRawImageDimensions(file)
+            val reportedJpegOrientation = captureResult?.get(CaptureResult.JPEG_ORIENTATION)
             val resolvedOrientation = resolveExifOrientation(
                 existingHalOrientation = existingOrientation,
                 jpegRotationDegrees = jpegRotationDegrees,
-                mirrorHorizontal = mirrorHorizontal
+                mirrorHorizontal = mirrorHorizontal,
+                rawPixelWidth = resolvedRawDims?.first ?: 0,
+                rawPixelHeight = resolvedRawDims?.second ?: 0,
+                sensorBufferWidth = sensorBufferSize?.width ?: 0,
+                sensorBufferHeight = sensorBufferSize?.height ?: 0,
+                reportedJpegOrientation = reportedJpegOrientation
             )
             exif.setAttribute(ExifInterface.TAG_ORIENTATION, resolvedOrientation.toString())
+            runCatching {
+                android.util.Log.i(
+                    "RetroGradeCamera2",
+                    "EXIF orientation resolved | lens=${lens.physicalCameraId} reqRot=$jpegRotationDegrees " +
+                        "repRot=$reportedJpegOrientation sensorBuf=${sensorBufferSize?.width}x${sensorBufferSize?.height} " +
+                        "rawPx=${resolvedRawDims?.first}x${resolvedRawDims?.second} halExif=$existingOrientation " +
+                        "mirror=$mirrorHorizontal -> finalExif=$resolvedOrientation"
+                )
+            }
 
             if (Build.MANUFACTURER.isNotBlank()) {
                 exif.setAttribute(ExifInterface.TAG_MAKE, Build.MANUFACTURER)
@@ -211,6 +373,14 @@ object PhysicalCameraVerifier {
             }
             lens.equivalentFocalLengthMm?.let { eq ->
                 exif.setAttribute(ExifInterface.TAG_FOCAL_LENGTH_IN_35MM_FILM, eq.roundToInt().toString())
+            }
+            if (verificationState.reportedCropRatio > 1.02f &&
+                verificationState.activeZoomKind != ActiveZoomKind.OPTICAL
+            ) {
+                exif.setAttribute(
+                    ExifInterface.TAG_DIGITAL_ZOOM_RATIO,
+                    String.format(Locale.US, "%.2f", verificationState.reportedCropRatio)
+                )
             }
 
             val aperture = captureResult?.get(CaptureResult.LENS_APERTURE) ?: lens.capabilities.maxAperture
@@ -232,6 +402,8 @@ object PhysicalCameraVerifier {
             val comment = buildString {
                 append("RetroGrade Physical Lens=${lens.physicalCameraId}")
                 append(" (${lens.lensType.displayName}, ${lens.magnificationLabel})")
+                append(" | Zoom=${HybridZoomEngine.formatLiveMagnification(verificationState.effectiveZoomRatio)}")
+                append(" [${verificationState.activeZoomKind.displayLabel}]")
                 append(" | Status=${verificationState.status.label}")
                 if (verificationState.silentFallbackDetected) {
                     append(" | Notice=SensorFallbackDetected")
@@ -239,44 +411,37 @@ object PhysicalCameraVerifier {
             }
             exif.setAttribute(ExifInterface.TAG_USER_COMMENT, comment)
             exif.saveAttributes()
+        }.onFailure { err ->
+            runCatching {
+                android.util.Log.w("RetroGradeCamera2", "stampVerifiedExif failed: ${err.message}")
+            }
         }
     }
 
     /**
      * Resolves the final EXIF orientation without double-rotating HAL-rotated JPEGs.
-     * - When the HAL wrote a valid orientation (e.g., ORIENTATION_NORMAL after physically rotating
-     *   pixels, or ORIENTATION_ROTATE_90 when storing unrotated sensor pixels), preserve it and
-     *   only compose [mirrorHorizontal] when requested.
-     * - Only fall back to [jpegRotationDegrees] when the HAL omitted EXIF orientation entirely.
+     * Delegates to [ImageOrientationNormalizer.resolveCapturedJpegExifOrientation] using raw JPEG
+     * pixel dimensions and sensor buffer size when available.
      */
     fun resolveExifOrientation(
         existingHalOrientation: Int,
         jpegRotationDegrees: Int,
-        mirrorHorizontal: Boolean
-    ): Int {
-        val base = if (existingHalOrientation != ExifInterface.ORIENTATION_UNDEFINED) {
-            existingHalOrientation
-        } else {
-            when (((jpegRotationDegrees % 360) + 360) % 360) {
-                90 -> ExifInterface.ORIENTATION_ROTATE_90
-                180 -> ExifInterface.ORIENTATION_ROTATE_180
-                270 -> ExifInterface.ORIENTATION_ROTATE_270
-                else -> ExifInterface.ORIENTATION_NORMAL
-            }
-        }
-        if (!mirrorHorizontal) return base
-        return when (base) {
-            ExifInterface.ORIENTATION_NORMAL -> ExifInterface.ORIENTATION_FLIP_HORIZONTAL
-            ExifInterface.ORIENTATION_FLIP_HORIZONTAL -> ExifInterface.ORIENTATION_NORMAL
-            ExifInterface.ORIENTATION_ROTATE_180 -> ExifInterface.ORIENTATION_FLIP_VERTICAL
-            ExifInterface.ORIENTATION_FLIP_VERTICAL -> ExifInterface.ORIENTATION_ROTATE_180
-            ExifInterface.ORIENTATION_ROTATE_90 -> ExifInterface.ORIENTATION_TRANSPOSE
-            ExifInterface.ORIENTATION_TRANSPOSE -> ExifInterface.ORIENTATION_ROTATE_90
-            ExifInterface.ORIENTATION_ROTATE_270 -> ExifInterface.ORIENTATION_TRANSVERSE
-            ExifInterface.ORIENTATION_TRANSVERSE -> ExifInterface.ORIENTATION_ROTATE_270
-            else -> ExifInterface.ORIENTATION_FLIP_HORIZONTAL
-        }
-    }
+        mirrorHorizontal: Boolean,
+        rawPixelWidth: Int = 0,
+        rawPixelHeight: Int = 0,
+        sensorBufferWidth: Int = 0,
+        sensorBufferHeight: Int = 0,
+        reportedJpegOrientation: Int? = null
+    ): Int = ImageOrientationNormalizer.resolveCapturedJpegExifOrientation(
+        rawPixelWidth = rawPixelWidth,
+        rawPixelHeight = rawPixelHeight,
+        sensorBufferWidth = sensorBufferWidth,
+        sensorBufferHeight = sensorBufferHeight,
+        existingHalOrientation = existingHalOrientation,
+        requestedJpegRotationDegrees = jpegRotationDegrees,
+        reportedJpegOrientation = reportedJpegOrientation,
+        mirrorHorizontal = mirrorHorizontal
+    )
 
     /**
      * Copies camera/optical EXIF metadata from [sourceFile] onto an upright rendered JPEG [destFile],
@@ -292,6 +457,7 @@ object PhysicalCameraVerifier {
                 ExifInterface.TAG_MODEL,
                 ExifInterface.TAG_FOCAL_LENGTH,
                 ExifInterface.TAG_FOCAL_LENGTH_IN_35MM_FILM,
+                ExifInterface.TAG_DIGITAL_ZOOM_RATIO,
                 ExifInterface.TAG_F_NUMBER,
                 ExifInterface.TAG_EXPOSURE_TIME,
                 ExifInterface.TAG_PHOTOGRAPHIC_SENSITIVITY,

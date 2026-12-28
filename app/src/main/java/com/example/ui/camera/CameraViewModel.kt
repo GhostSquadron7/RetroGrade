@@ -14,12 +14,15 @@ import com.example.audio.SoundAndHapticsEngine
 import com.example.camera.ActiveZoomKind
 import com.example.camera.CameraDeviceDescriptor
 import com.example.camera.CameraFacingKind
+import com.example.camera.CameraFlashMode
+import com.example.camera.CameraFlashSyncController
 import com.example.camera.CameraHardwareInspector
 import com.example.camera.CameraHardwareStateStore
 import com.example.camera.CameraZoomMode
 import com.example.camera.DeviceHardwareProfile
 import com.example.camera.EmulatorDemoLens
 import com.example.camera.EmulatorDemoLensRegistry
+import com.example.camera.FlashCaptureDiagnostics
 import com.example.camera.HybridZoomEngine
 import com.example.camera.LensDisplayMode
 import com.example.camera.LensVerificationState
@@ -87,7 +90,7 @@ data class CameraUiState(
     val preferredCameraId: String? = null,
     val availableCameras: List<CameraDeviceDescriptor> = emptyList(),
     val activeCamera: CameraDeviceDescriptor? = null,
-    val flashEnabled: Boolean = false,
+    val flashMode: CameraFlashMode = CameraFlashMode.OFF,
     val timerDuration: CameraTimerDuration = CameraTimerDuration.OFF,
     val timerCountdownSeconds: Int = 0,
     val zoomRatio: Float = 1f,
@@ -135,6 +138,18 @@ data class CameraUiState(
     val emulatorLensDemoSettingEnabled: Boolean = true,
     val selectedEmulatorDemoLensId: String = EmulatorDemoLensRegistry.defaultLens.id
 ) {
+    val flashEnabled: Boolean
+        get() = flashMode.isArmed
+
+    val manualFlashRiskAdvisory: String?
+        get() = activePhysicalLens?.let { lens ->
+            CameraFlashSyncController.assessManualFlashRisk(
+                flashMode = flashMode,
+                controls = manualControls,
+                capabilities = lens.capabilities
+            ).advisoryMessage
+        }
+
     val selectedPreset: FilmPreset
         get() = PresetRegistry.findById(selectedPresetId)
 
@@ -1423,7 +1438,37 @@ class CameraViewModel(
 
     fun toggleFlash() {
         soundAndHaptics.playButtonTap()
-        _uiState.update { it.copy(flashEnabled = !it.flashEnabled) }
+        _uiState.update { state ->
+            val nextMode = state.flashMode.next()
+            val advisory = state.activePhysicalLens?.let { lens ->
+                CameraFlashSyncController.assessManualFlashRisk(
+                    flashMode = nextMode,
+                    controls = state.manualControls,
+                    capabilities = lens.capabilities
+                ).advisoryMessage
+            }
+            state.copy(
+                flashMode = nextMode,
+                statusBanner = advisory ?: state.statusBanner
+            )
+        }
+    }
+
+    fun setFlashMode(mode: CameraFlashMode) {
+        soundAndHaptics.playButtonTap()
+        _uiState.update { state ->
+            val advisory = state.activePhysicalLens?.let { lens ->
+                CameraFlashSyncController.assessManualFlashRisk(
+                    flashMode = mode,
+                    controls = state.manualControls,
+                    capabilities = lens.capabilities
+                ).advisoryMessage
+            }
+            state.copy(
+                flashMode = mode,
+                statusBanner = advisory ?: state.statusBanner
+            )
+        }
     }
 
     fun cycleTimerDuration() {
@@ -1727,6 +1772,10 @@ class CameraViewModel(
                 activeZoomKind = if (state.hardwareProfile != null) verification.activeZoomKind else state.activeZoomKind
             )
         }
+    }
+
+    fun onFlashDiagnosticsUpdated(diagnostics: FlashCaptureDiagnostics) {
+        hardwareStateStore?.updateFlashDiagnostics(diagnostics)
     }
 
     /**

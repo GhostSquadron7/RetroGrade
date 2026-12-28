@@ -179,6 +179,15 @@ data class LensCapabilities(
     val aeCompensationStepEv: Float = 0.5f,
     val supportedAwbModes: List<Int> = listOf(CaptureRequest.CONTROL_AWB_MODE_AUTO),
     val hasFlashUnit: Boolean = false,
+    val supportedAeModes: List<Int> = listOf(android.hardware.camera2.CameraMetadata.CONTROL_AE_MODE_ON),
+    val supportsAeLock: Boolean = false,
+    val supportsAwbLock: Boolean = false,
+    val supportsAlwaysFlashAeMode: Boolean = false,
+    val supportsAutoFlashAeMode: Boolean = false,
+    val supportsExternalFlashAeMode: Boolean = false,
+    val flashMaxStrengthLevel: Int = 1,
+    val flashDefaultStrengthLevel: Int = 1,
+    val supportsCaptureFlashStrengthControl: Boolean = false,
     val supportsHdrSceneMode: Boolean = false,
     val supportsUltraHighResolution: Boolean = false,
     val supportsTapToFocus: Boolean = false,
@@ -571,6 +580,9 @@ class CameraHardwareStateStore {
     private val _zoomDecision = kotlinx.coroutines.flow.MutableStateFlow<HybridZoomDecision?>(null)
     val zoomDecision: kotlinx.coroutines.flow.StateFlow<HybridZoomDecision?> = _zoomDecision
 
+    private val _lastFlashDiagnostics = kotlinx.coroutines.flow.MutableStateFlow<FlashCaptureDiagnostics?>(null)
+    val lastFlashDiagnostics: kotlinx.coroutines.flow.StateFlow<FlashCaptureDiagnostics?> = _lastFlashDiagnostics
+
     fun updateProfile(profile: DeviceHardwareProfile) {
         _hardwareProfile.value = profile
     }
@@ -589,6 +601,10 @@ class CameraHardwareStateStore {
 
     fun updateZoomDecision(decision: HybridZoomDecision?) {
         _zoomDecision.value = decision
+    }
+
+    fun updateFlashDiagnostics(diagnostics: FlashCaptureDiagnostics?) {
+        _lastFlashDiagnostics.value = diagnostics
     }
 
     fun recordSessionError(cameraId: String, lensSummary: String, message: String) {

@@ -28,6 +28,7 @@ import android.os.Looper
 import android.util.Log
 import android.util.Size
 import android.view.Surface
+import com.example.BuildConfig
 import com.example.performance.EffectivePerformanceProfile
 import java.io.File
 import java.io.FileOutputStream
@@ -39,7 +40,8 @@ data class NativeCaptureOutcome(
     val jpegFile: File,
     val rawDngFile: File?,
     val verificationState: LensVerificationState,
-    val lens: PhysicalCameraLens
+    val lens: PhysicalCameraLens,
+    val flashDiagnostics: FlashCaptureDiagnostics? = null
 )
 
 interface NativeCamera2Callbacks {
@@ -48,6 +50,7 @@ interface NativeCamera2Callbacks {
     fun onVerificationUpdated(state: LensVerificationState)
     fun onLensFallbackRestricted(lens: PhysicalCameraLens, reason: String)
     fun onSessionConfigurationError(lens: PhysicalCameraLens, error: String) {}
+    fun onFlashDiagnosticsUpdated(diagnostics: FlashCaptureDiagnostics) {}
     fun onCameraError(message: String)
 }
 
@@ -68,12 +71,14 @@ class NativeCamera2Engine(
     companion object {
         private const val TAG = "RetroGradeCamera2"
         private const val CAPTURE_TIMEOUT_MS = 8_000L
+        private const val FLASH_METERING_POLL_MS = 80L
         private const val BACKGROUND_CAPTURE_GRACE_MS = 1_500L
     }
 
     private val appContext = context.applicationContext
     private val cameraManager = appContext.getSystemService(CameraManager::class.java)
     private val mainHandler = Handler(Looper.getMainLooper())
+    private val flashSyncController = CameraFlashSyncController()
 
     private var cameraThread: HandlerThread? = null
     private var cameraHandler: Handler? = null
@@ -92,7 +97,9 @@ class NativeCamera2Engine(
     private var currentIsFrontFacing: Boolean = false
     private var currentStillSize: Size? = null
     private var currentManualControls: ManualCameraControls = ManualCameraControls()
-    private var currentFlashEnabled: Boolean = false
+    private var currentFlashMode: CameraFlashMode = CameraFlashMode.OFF
+    private var activeFlashOverrides: FlashRequestOverrides? = null
+    private var latestPreview3ATelemetry: Flash3ATelemetry = Flash3ATelemetry()
     private var currentPerformanceProfile: EffectivePerformanceProfile = EffectivePerformanceProfile.BALANCED
     private var currentCallbacks: NativeCamera2Callbacks? = null
     private var lastVerificationState: LensVerificationState = LensVerificationState()
@@ -121,7 +128,12 @@ class NativeCamera2Engine(
     val hasInFlightCapture: Boolean
         get() = isCaptureInFlight.get()
 
+    /** Current flash synchronization state machine phase. */
+    val flashCaptureState: FlashCaptureState
+        get() = flashSyncController.state
+
     // Pending still capture coordination
+    private var pendingCaptureToken: Long = 0L
     private var pendingCaptureFile: File? = null
     private var pendingRawFile: File? = null
     private var pendingMirrorHorizontal: Boolean = false
@@ -131,6 +143,25 @@ class NativeCamera2Engine(
     private var pendingRawImage: Image? = null
     private var pendingOnSuccess: ((NativeCaptureOutcome) -> Unit)? = null
     private var pendingOnError: ((String) -> Unit)? = null
+    private var pendingOnShutterCapturing: (() -> Unit)? = null
+    private var pendingOnScreenFlashChanged: ((Boolean) -> Unit)? = null
+    private val flashMeteringTickRunnable = object : Runnable {
+        override fun run() {
+            val token = pendingCaptureToken
+            if (!isCaptureInFlight.get() || token == 0L || !flashSyncController.isBusy) return
+            val directive = flashSyncController.evaluateTimeout(token)
+            executeFlashDirective(directive)
+            if (isCaptureInFlight.get() && flashSyncController.state in setOf(
+                    FlashCaptureState.FLASH_INITIALIZING,
+                    FlashCaptureState.FLASH_METERING,
+                    FlashCaptureState.WAITING_FOR_CAMERA_READY,
+                    FlashCaptureState.CAPTURING
+                )
+            ) {
+                cameraHandler?.postDelayed(this, FLASH_METERING_POLL_MS)
+            }
+        }
+    }
     private val captureTimeoutRunnable = Runnable {
         if (isCaptureInFlight.get()) {
             runCatching { Log.w(TAG, "Still capture timed out after ${CAPTURE_TIMEOUT_MS}ms; aborting pending capture.") }
@@ -169,7 +200,7 @@ class NativeCamera2Engine(
         displayRotation: Int,
         performanceProfile: EffectivePerformanceProfile,
         manualControls: ManualCameraControls,
-        flashEnabled: Boolean,
+        flashMode: CameraFlashMode,
         callbacks: NativeCamera2Callbacks,
         zoomMode: CameraZoomMode = CameraZoomMode.SMART_HYBRID,
         requestedOverallZoom: Float = lens.opticalMagnification,
@@ -193,7 +224,9 @@ class NativeCamera2Engine(
             currentCallbacks = callbacks
             currentLens = lens
             currentManualControls = manualControls
-            currentFlashEnabled = flashEnabled
+            currentFlashMode = flashMode
+            activeFlashOverrides = null
+            latestPreview3ATelemetry = Flash3ATelemetry(activePhysicalCameraId = lens.physicalCameraId)
             currentPerformanceProfile = performanceProfile
             currentZoomMode = zoomMode
             currentRequestedOverallZoom = requestedOverallZoom
@@ -564,13 +597,20 @@ class NativeCamera2Engine(
         session: CameraCaptureSession,
         device: CameraDevice,
         lens: PhysicalCameraLens,
-        previewSurface: Surface
+        previewSurface: Surface,
+        flashOverrides: FlashRequestOverrides? = activeFlashOverrides
     ) {
         val handler = cameraHandler ?: return
         runCatching {
             val builder = device.createCaptureRequest(CameraDevice.TEMPLATE_PREVIEW).apply {
                 addTarget(previewSurface)
-                applyHardwareRequestControls(this, lens, currentManualControls, isStillCapture = false)
+                applyHardwareRequestControls(
+                    builder = this,
+                    lens = lens,
+                    controls = currentManualControls,
+                    isStillCapture = false,
+                    flashOverrides = flashOverrides
+                )
             }
             session.setRepeatingRequest(builder.build(), repeatingCaptureCallback, handler)
         }.onFailure { err ->
@@ -582,7 +622,8 @@ class NativeCamera2Engine(
         builder: CaptureRequest.Builder,
         lens: PhysicalCameraLens,
         controls: ManualCameraControls,
-        isStillCapture: Boolean
+        isStillCapture: Boolean,
+        flashOverrides: FlashRequestOverrides? = null
     ) {
         val caps = lens.capabilities
 
@@ -643,25 +684,49 @@ class NativeCamera2Engine(
             builder.set(CaptureRequest.CONTROL_AF_MODE, CameraMetadata.CONTROL_AF_MODE_CONTINUOUS_PICTURE)
         }
 
-        // 4. Exposure (Manual ISO/Shutter vs Auto AE + EV compensation + Flash)
-        if (controls.isManualExposureActive && caps.supportsManualSensor &&
-            caps.isoRange != null && caps.exposureTimeRangeNs != null
-        ) {
+        // 4. Exposure & Synchronized Flash Control
+        //    Normal preview keeps FLASH_MODE_OFF and CONTROL_AE_MODE_ON (or OFF in manual PRO mode).
+        //    During capture-scoped flash sequences, explicit [flashOverrides] enforce compatible AE + Flash pairings.
+        val effectiveManualExposure = controls.isManualExposureActive &&
+            caps.supportsManualSensor &&
+            caps.isoRange != null &&
+            caps.exposureTimeRangeNs != null
+
+        if (effectiveManualExposure) {
             builder.set(CaptureRequest.CONTROL_AE_MODE, CameraMetadata.CONTROL_AE_MODE_OFF)
-            val iso = (controls.manualIso ?: 200).coerceIn(caps.isoRange.lower, caps.isoRange.upper)
+            val iso = (controls.manualIso ?: 200).coerceIn(caps.isoRange!!.lower, caps.isoRange.upper)
             val expNs = (controls.manualExposureTimeNs ?: 16_666_666L)
-                .coerceIn(caps.exposureTimeRangeNs.lower, caps.exposureTimeRangeNs.upper)
+                .coerceIn(caps.exposureTimeRangeNs!!.lower, caps.exposureTimeRangeNs.upper)
             builder.set(CaptureRequest.SENSOR_SENSITIVITY, iso)
             builder.set(CaptureRequest.SENSOR_EXPOSURE_TIME, expNs)
-        } else {
-            val aeMode = if (isStillCapture && currentFlashEnabled && caps.hasFlashUnit) {
-                CameraMetadata.CONTROL_AE_MODE_ON_ALWAYS_FLASH
+            val requestedFlash = if (caps.hasFlashUnit) {
+                flashOverrides?.flashMode ?: CameraMetadata.FLASH_MODE_OFF
             } else {
-                CameraMetadata.CONTROL_AE_MODE_ON
+                CameraMetadata.FLASH_MODE_OFF
             }
-            builder.set(CaptureRequest.CONTROL_AE_MODE, aeMode)
-            // Keep FLASH_MODE_OFF when AE controls flash so OEM HAL AE precapture + flash fires cleanly
-            builder.set(CaptureRequest.FLASH_MODE, CameraMetadata.FLASH_MODE_OFF)
+            builder.set(CaptureRequest.FLASH_MODE, requestedFlash)
+            applyOptionalFlashStrength(builder, caps, requestedFlash, flashOverrides?.flashStrengthLevel)
+        } else {
+            val targetAeMode = flashOverrides?.aeMode?.takeIf { mode ->
+                mode == CameraMetadata.CONTROL_AE_MODE_ON || mode in caps.supportedAeModes
+            } ?: CameraMetadata.CONTROL_AE_MODE_ON
+
+            val requestedFlash = if (caps.hasFlashUnit) {
+                val desiredFlash = flashOverrides?.flashMode ?: CameraMetadata.FLASH_MODE_OFF
+                // Camera2 invariant: never pair TORCH/SINGLE with ON_ALWAYS_FLASH / ON_AUTO_FLASH
+                if (targetAeMode == CameraMetadata.CONTROL_AE_MODE_ON) desiredFlash
+                else CameraMetadata.FLASH_MODE_OFF
+            } else {
+                CameraMetadata.FLASH_MODE_OFF
+            }
+
+            builder.set(CaptureRequest.CONTROL_AE_MODE, targetAeMode)
+            builder.set(CaptureRequest.FLASH_MODE, requestedFlash)
+            applyOptionalFlashStrength(builder, caps, requestedFlash, flashOverrides?.flashStrengthLevel)
+
+            if (caps.supportsAeLock) {
+                builder.set(CaptureRequest.CONTROL_AE_LOCK, flashOverrides?.aeLock == true)
+            }
             if (caps.supportsExposureCompensation) {
                 val clampedEv = controls.exposureIndex.coerceIn(
                     caps.aeCompensationRange.lower,
@@ -671,13 +736,16 @@ class NativeCamera2Engine(
             }
         }
 
-        // 5. White balance
+        // 5. White balance + optional AWB lock during flash still transfer
         val awb = if (controls.awbMode in caps.supportedAwbModes) {
             controls.awbMode
         } else {
             CaptureRequest.CONTROL_AWB_MODE_AUTO
         }
         builder.set(CaptureRequest.CONTROL_AWB_MODE, awb)
+        if (caps.supportsAwbLock) {
+            builder.set(CaptureRequest.CONTROL_AWB_LOCK, flashOverrides?.awbLock == true)
+        }
 
         // 6. Preview FPS targeting (for smooth 30/60 FPS without overheating)
         if (!isStillCapture) {
@@ -700,6 +768,40 @@ class NativeCamera2Engine(
         }
     }
 
+    private fun applyOptionalFlashStrength(
+        builder: CaptureRequest.Builder,
+        caps: LensCapabilities,
+        flashMode: Int,
+        strengthLevel: Int?
+    ) {
+        if (flashMode == CameraMetadata.FLASH_MODE_OFF) return
+        if (strengthLevel == null || !caps.supportsCaptureFlashStrengthControl) return
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.VANILLA_ICE_CREAM) {
+            val clamped = strengthLevel.coerceIn(1, caps.flashMaxStrengthLevel.coerceAtLeast(1))
+            runCatching {
+                builder.set(CaptureRequest.FLASH_STRENGTH_LEVEL, clamped)
+            }
+        }
+    }
+
+    private fun extractFlash3ATelemetry(result: CaptureResult): Flash3ATelemetry {
+        val activePhys = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            runCatching { result.get(CaptureResult.LOGICAL_MULTI_CAMERA_ACTIVE_PHYSICAL_ID) }.getOrNull()
+        } else {
+            null
+        } ?: currentLens?.physicalCameraId
+        return Flash3ATelemetry(
+            aeState = runCatching { result.get(CaptureResult.CONTROL_AE_STATE) }.getOrNull(),
+            afState = runCatching { result.get(CaptureResult.CONTROL_AF_STATE) }.getOrNull(),
+            awbState = runCatching { result.get(CaptureResult.CONTROL_AWB_STATE) }.getOrNull(),
+            flashState = runCatching { result.get(CaptureResult.FLASH_STATE) }.getOrNull(),
+            iso = runCatching { result.get(CaptureResult.SENSOR_SENSITIVITY) }.getOrNull(),
+            exposureTimeNs = runCatching { result.get(CaptureResult.SENSOR_EXPOSURE_TIME) }.getOrNull(),
+            activePhysicalCameraId = activePhys,
+            sensorTimestampNs = runCatching { result.get(CaptureResult.SENSOR_TIMESTAMP) }.getOrNull()
+        )
+    }
+
     private val repeatingCaptureCallback = object : CameraCaptureSession.CaptureCallback() {
         override fun onCaptureCompleted(
             session: CameraCaptureSession,
@@ -707,6 +809,18 @@ class NativeCamera2Engine(
             result: TotalCaptureResult
         ) {
             frameCounter++
+            val telemetry = extractFlash3ATelemetry(result)
+            latestPreview3ATelemetry = telemetry
+
+            // Drive capture-synchronized flash metering & 3A convergence directly from live CaptureResult
+            val activeToken = pendingCaptureToken
+            if (isCaptureInFlight.get() && activeToken != 0L && flashSyncController.isBusy) {
+                val directive = flashSyncController.onPreviewFrameTelemetry(activeToken, telemetry)
+                if (directive !is FlashSyncDirective.None) {
+                    executeFlashDirective(directive)
+                }
+            }
+
             // Verify physical sensor telemetry on first few frames and periodically every ~15 frames
             if (frameCounter <= 4 || frameCounter % 15 == 0) {
                 val lens = currentLens ?: return
@@ -722,14 +836,16 @@ class NativeCamera2Engine(
                 )
                 if (verification != lastVerificationState) {
                     lastVerificationState = verification
-                    runCatching {
-                        Log.d(
-                            TAG,
-                            "Verification update | reqPhysId=${verification.requestedPhysicalId} " +
-                                "activePhysId=${verification.activePhysicalId} focal=${verification.reportedFocalLengthMm} " +
-                                "zoom=${verification.effectiveZoomRatio} kind=${verification.activeZoomKind} " +
-                                "verified=${verification.isVerifiedActive} detail=${verification.detailMessage}"
-                        )
+                    if (BuildConfig.DEBUG) {
+                        runCatching {
+                            Log.d(
+                                TAG,
+                                "Verification update | reqPhysId=${verification.requestedPhysicalId} " +
+                                    "activePhysId=${verification.activePhysicalId} focal=${verification.reportedFocalLengthMm} " +
+                                    "zoom=${verification.effectiveZoomRatio} kind=${verification.activeZoomKind} " +
+                                    "verified=${verification.isVerifiedActive} detail=${verification.detailMessage}"
+                            )
+                        }
                     }
                     postMain { currentCallbacks?.onVerificationUpdated(verification) }
                 }
@@ -738,14 +854,16 @@ class NativeCamera2Engine(
     }
 
     /**
-     * Live-updates hardware exposure, manual ISO/shutter, manual focus, AWB, OIS, or optical
-     * variable focal length without tearing down the camera session.
+     * Live-updates hardware exposure, manual ISO/shutter, manual focus, AWB, OIS, flash mode,
+     * or optical variable focal length without tearing down the camera session.
      */
-    fun updateControls(controls: ManualCameraControls, flashEnabled: Boolean) {
+    fun updateControls(controls: ManualCameraControls, flashMode: CameraFlashMode) {
         val handler = cameraHandler ?: return
         handler.post {
             currentManualControls = controls
-            currentFlashEnabled = flashEnabled
+            currentFlashMode = flashMode
+            // Never interrupt an active flash metering/capture sequence with a preview refresh
+            if (isCaptureInFlight.get() && flashSyncController.isBusy) return@post
             val session = captureSession ?: return@post
             val device = cameraDevice ?: return@post
             val lens = currentLens ?: return@post
@@ -772,6 +890,7 @@ class NativeCamera2Engine(
             currentSensorRelativeZoom = sensorRelativeZoom
             currentUseLogicalZoom = useLogicalZoom
             currentZoomSelectionReason = selectionReason
+            if (isCaptureInFlight.get() && flashSyncController.isBusy) return@post
             val session = captureSession ?: return@post
             val device = cameraDevice ?: return@post
             val lens = currentLens ?: return@post
@@ -826,15 +945,18 @@ class NativeCamera2Engine(
 
     /**
      * Captures a full-resolution native photograph from the selected physical sensor via ImageReader
-     * (never a preview screenshot), optionally saving a paired RAW DNG when enabled & supported.
+     * using capture-synchronized flash illumination and real 3A (AE/AF/AWB) convergence metering
+     * whenever flash is required.
      */
     fun captureStillPhoto(
         outputFile: File,
         rawDngFile: File?,
-        flashEnabled: Boolean,
+        flashMode: CameraFlashMode,
         mirrorHorizontal: Boolean,
         displayRotation: Int,
         deviceOrientationDegrees: Int? = null,
+        onShutterCapturing: (() -> Unit)? = null,
+        onScreenFlashChanged: ((Boolean) -> Unit)? = null,
         onSuccess: (NativeCaptureOutcome) -> Unit,
         onError: (String) -> Unit
     ) {
@@ -858,7 +980,7 @@ class NativeCamera2Engine(
                 return@post
             }
 
-            currentFlashEnabled = flashEnabled
+            currentFlashMode = flashMode
             pendingCaptureFile = outputFile
             pendingRawFile = if (rawImageReader != null && rawDngFile != null) rawDngFile else null
             pendingMirrorHorizontal = mirrorHorizontal
@@ -881,43 +1003,271 @@ class NativeCamera2Engine(
             pendingRawImage = null
             pendingOnSuccess = onSuccess
             pendingOnError = onError
+            pendingOnShutterCapturing = onShutterCapturing
+            pendingOnScreenFlashChanged = onScreenFlashChanged
 
-            try {
-                val stillBuilder = device.createCaptureRequest(CameraDevice.TEMPLATE_STILL_CAPTURE).apply {
-                    addTarget(stillSurface)
-                    rawImageReader?.surface?.let { addTarget(it) }
-                    applyHardwareRequestControls(this, lens, currentManualControls, isStillCapture = true)
-                    set(CaptureRequest.JPEG_QUALITY, 96.toByte())
-                    set(CaptureRequest.JPEG_ORIENTATION, pendingJpegRotation)
+            val directive = flashSyncController.beginCapture(
+                flashMode = flashMode,
+                capabilities = lens.capabilities,
+                manualControls = currentManualControls,
+                latestPreviewTelemetry = latestPreview3ATelemetry
+            )
+            if (directive == null) {
+                isCaptureInFlight.set(false)
+                postMain { onError("Capture already in progress.") }
+                return@post
+            }
+
+            pendingCaptureToken = flashSyncController.activeToken
+            handler.removeCallbacks(captureTimeoutRunnable)
+            handler.removeCallbacks(flashMeteringTickRunnable)
+            handler.postDelayed(captureTimeoutRunnable, CAPTURE_TIMEOUT_MS)
+
+            executeFlashDirective(directive)
+        }
+    }
+
+    private fun executeFlashDirective(directive: FlashSyncDirective) {
+        val handler = cameraHandler ?: return
+        val session = captureSession
+        val device = cameraDevice
+        val lens = currentLens
+        val previewSurface = activePreviewSurface
+        val stillSurface = stillImageReader?.surface
+
+        when (directive) {
+            FlashSyncDirective.None -> Unit
+
+            is FlashSyncDirective.ApplyIlluminationPreview -> {
+                if (session == null || device == null || lens == null || previewSurface == null) {
+                    abortPendingCapture("Camera session closed before flash activation.")
+                    return
+                }
+                activeFlashOverrides = directive.overrides
+                if (directive.enableScreenFlash) {
+                    val cb = pendingOnScreenFlashChanged
+                    postMain { cb?.invoke(true) }
+                }
+                startRepeatingPreview(session, device, lens, previewSurface, directive.overrides)
+                handler.removeCallbacks(flashMeteringTickRunnable)
+                handler.postDelayed(flashMeteringTickRunnable, FLASH_METERING_POLL_MS)
+            }
+
+            is FlashSyncDirective.TriggerPrecaptureMetering -> {
+                if (session == null || device == null || lens == null || previewSurface == null) {
+                    abortPendingCapture("Camera session closed during flash metering.")
+                    return
+                }
+                activeFlashOverrides = directive.overrides
+                startRepeatingPreview(session, device, lens, previewSurface, directive.overrides)
+
+                runCatching {
+                    val triggerBuilder = device.createCaptureRequest(CameraDevice.TEMPLATE_PREVIEW).apply {
+                        addTarget(previewSurface)
+                        applyHardwareRequestControls(
+                            builder = this,
+                            lens = lens,
+                            controls = currentManualControls,
+                            isStillCapture = false,
+                            flashOverrides = directive.overrides
+                        )
+                        set(
+                            CaptureRequest.CONTROL_AE_PRECAPTURE_TRIGGER,
+                            CameraMetadata.CONTROL_AE_PRECAPTURE_TRIGGER_START
+                        )
+                        if (directive.triggerAf && lens.capabilities.supportsAutofocus) {
+                            set(
+                                CaptureRequest.CONTROL_AF_TRIGGER,
+                                CameraMetadata.CONTROL_AF_TRIGGER_START
+                            )
+                        }
+                        setTag(directive.token)
+                    }
+                    session.capture(
+                        triggerBuilder.build(),
+                        object : CameraCaptureSession.CaptureCallback() {
+                            override fun onCaptureCompleted(
+                                session: CameraCaptureSession,
+                                request: CaptureRequest,
+                                result: TotalCaptureResult
+                            ) {
+                                flashSyncController.onPrecaptureTriggerSubmitted(directive.token)
+                            }
+                        },
+                        handler
+                    )
+                }.onFailure { err ->
+                    // Proceed smoothly to polling/timeout rather than hanging if trigger capture fails
+                    if (BuildConfig.DEBUG) {
+                        runCatching { Log.w(TAG, "AE precapture trigger submission warning: ${err.localizedMessage}") }
+                    }
+                    flashSyncController.onPrecaptureTriggerSubmitted(directive.token)
                 }
 
-                handler.removeCallbacks(captureTimeoutRunnable)
-                handler.postDelayed(captureTimeoutRunnable, CAPTURE_TIMEOUT_MS)
+                handler.removeCallbacks(flashMeteringTickRunnable)
+                handler.postDelayed(flashMeteringTickRunnable, FLASH_METERING_POLL_MS)
+            }
 
-                session.capture(
-                    stillBuilder.build(),
-                    object : CameraCaptureSession.CaptureCallback() {
-                        override fun onCaptureCompleted(
-                            session: CameraCaptureSession,
-                            request: CaptureRequest,
-                            result: TotalCaptureResult
-                        ) {
-                            pendingCaptureResult = result
-                            tryFinalizePendingCapture()
-                        }
+            is FlashSyncDirective.SubmitStillCapture -> {
+                if (session == null || device == null || lens == null || stillSurface == null) {
+                    abortPendingCapture("Camera not ready for still capture.")
+                    return
+                }
+                activeFlashOverrides = directive.overrides
+                // Lock converged 3A on the repeating preview stream during still transfer if supported
+                if (directive.lock3ABeforeStill && previewSurface != null) {
+                    startRepeatingPreview(session, device, lens, previewSurface, directive.overrides)
+                }
 
-                        override fun onCaptureFailed(
-                            session: CameraCaptureSession,
-                            request: CaptureRequest,
-                            failure: CaptureFailure
-                        ) {
-                            abortPendingCapture("Capture failed (HAL reason ${failure.reason}).")
-                        }
-                    },
-                    handler
+                val shutterCallback = pendingOnShutterCapturing
+                postMain { shutterCallback?.invoke() }
+
+                try {
+                    val stillBuilder = device.createCaptureRequest(CameraDevice.TEMPLATE_STILL_CAPTURE).apply {
+                        addTarget(stillSurface)
+                        rawImageReader?.surface?.let { addTarget(it) }
+                        applyHardwareRequestControls(
+                            builder = this,
+                            lens = lens,
+                            controls = currentManualControls,
+                            isStillCapture = true,
+                            flashOverrides = directive.overrides
+                        )
+                        set(CaptureRequest.JPEG_QUALITY, 96.toByte())
+                        set(CaptureRequest.JPEG_ORIENTATION, pendingJpegRotation)
+                        setTag(directive.token)
+                    }
+
+                    session.capture(
+                        stillBuilder.build(),
+                        object : CameraCaptureSession.CaptureCallback() {
+                            override fun onCaptureCompleted(
+                                session: CameraCaptureSession,
+                                request: CaptureRequest,
+                                result: TotalCaptureResult
+                            ) {
+                                val reqToken = request.tag as? Long ?: directive.token
+                                if (reqToken != pendingCaptureToken) return
+                                val resultTelemetry = extractFlash3ATelemetry(result)
+                                // IMMEDIATELY release continuous flash illumination right here,
+                                // BEFORE slow JPEG disk I/O, EXIF stamping, DNG write, or film grading!
+                                val releaseDirective = flashSyncController.onSensorCaptureCompleted(
+                                    token = reqToken,
+                                    resultTelemetry = resultTelemetry
+                                )
+                                executeFlashDirective(releaseDirective)
+                                pendingCaptureResult = result
+                                tryFinalizePendingCapture()
+                            }
+
+                            override fun onCaptureFailed(
+                                session: CameraCaptureSession,
+                                request: CaptureRequest,
+                                failure: CaptureFailure
+                            ) {
+                                val reqToken = request.tag as? Long ?: directive.token
+                                if (reqToken != pendingCaptureToken) return
+                                abortPendingCapture("Capture failed (HAL reason ${failure.reason}).")
+                            }
+
+                            override fun onCaptureSequenceAborted(
+                                session: CameraCaptureSession,
+                                sequenceId: Int
+                            ) {
+                                if (isCaptureInFlight.get() && pendingCaptureToken == directive.token) {
+                                    abortPendingCapture("Capture sequence aborted by camera hardware.")
+                                }
+                            }
+                        },
+                        handler
+                    )
+                } catch (e: Exception) {
+                    abortPendingCapture("Capture failed: ${e.localizedMessage ?: "unknown error"}")
+                }
+            }
+
+            is FlashSyncDirective.ReleaseFlashAndRestorePreview -> {
+                releaseFlashHardwareImmediate(
+                    cancelTriggers = directive.cancelTriggers,
+                    disableScreenFlash = directive.disableScreenFlash,
+                    restoreRepeatingPreview = !pendingBackgroundTeardown.get()
                 )
-            } catch (e: Exception) {
-                abortPendingCapture("Capture failed: ${e.localizedMessage ?: "unknown error"}")
+            }
+
+            is FlashSyncDirective.AbortCapture -> {
+                releaseFlashHardwareImmediate(
+                    cancelTriggers = true,
+                    disableScreenFlash = directive.disableScreenFlash,
+                    restoreRepeatingPreview = !pendingBackgroundTeardown.get()
+                )
+                abortPendingCapture(directive.reason)
+            }
+        }
+    }
+
+    /**
+     * Immediately turns off LED torch illumination, unlocks AE/AWB, cancels active 3A triggers,
+     * turns off screen-flash overlay, and restores clean normal preview (`FLASH_MODE_OFF`).
+     * Guaranteed safe even if session/device is already closing.
+     */
+    private fun releaseFlashHardwareImmediate(
+        cancelTriggers: Boolean,
+        disableScreenFlash: Boolean,
+        restoreRepeatingPreview: Boolean
+    ) {
+        cameraHandler?.removeCallbacks(flashMeteringTickRunnable)
+        activeFlashOverrides = null
+
+        if (disableScreenFlash) {
+            val screenFlashCb = pendingOnScreenFlashChanged
+            postMain { screenFlashCb?.invoke(false) }
+        }
+
+        val session = captureSession ?: return
+        val device = cameraDevice ?: return
+        val lens = currentLens ?: return
+        val surface = activePreviewSurface ?: return
+        val handler = cameraHandler ?: return
+
+        if (cancelTriggers) {
+            runCatching {
+                val cancelBuilder = device.createCaptureRequest(CameraDevice.TEMPLATE_PREVIEW).apply {
+                    addTarget(surface)
+                    applyHardwareRequestControls(
+                        builder = this,
+                        lens = lens,
+                        controls = currentManualControls,
+                        isStillCapture = false,
+                        flashOverrides = null
+                    )
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                        set(
+                            CaptureRequest.CONTROL_AE_PRECAPTURE_TRIGGER,
+                            CameraMetadata.CONTROL_AE_PRECAPTURE_TRIGGER_CANCEL
+                        )
+                    }
+                    if (lens.capabilities.supportsAutofocus && currentManualControls.manualFocusNormalized == null) {
+                        set(
+                            CaptureRequest.CONTROL_AF_TRIGGER,
+                            CameraMetadata.CONTROL_AF_TRIGGER_CANCEL
+                        )
+                    }
+                }
+                session.capture(cancelBuilder.build(), null, handler)
+            }
+        }
+
+        if (restoreRepeatingPreview) {
+            startRepeatingPreview(session, device, lens, surface, flashOverrides = null)
+        } else {
+            // Even when suspending/closing, issue a one-shot FLASH_MODE_OFF request so LED never sticks ON
+            runCatching {
+                val offBuilder = device.createCaptureRequest(CameraDevice.TEMPLATE_PREVIEW).apply {
+                    addTarget(surface)
+                    set(CaptureRequest.CONTROL_AE_MODE, CameraMetadata.CONTROL_AE_MODE_ON)
+                    set(CaptureRequest.FLASH_MODE, CameraMetadata.FLASH_MODE_OFF)
+                }
+                session.capture(offBuilder.build(), null, handler)
             }
         }
     }
@@ -994,15 +1344,26 @@ class NativeCamera2Engine(
                 rawImg?.close()
             }
 
+            val completedToken = pendingCaptureToken
+            flashSyncController.onImageProcessingFinished(completedToken)
+            val flashDiag = flashSyncController.latestDiagnostics
+            if (BuildConfig.DEBUG && flashDiag.flashMode != CameraFlashMode.OFF) {
+                runCatching { Log.d(TAG, flashDiag.formatCompactSummary()) }
+            }
+            pendingCaptureToken = 0L
+            pendingOnShutterCapturing = null
+            pendingOnScreenFlashChanged = null
             isCaptureInFlight.set(false)
             postMain {
                 currentCallbacks?.onVerificationUpdated(verification)
+                currentCallbacks?.onFlashDiagnosticsUpdated(flashDiag)
                 onSuccess?.invoke(
                     NativeCaptureOutcome(
                         jpegFile = outFile,
                         rawDngFile = savedRawFile,
                         verificationState = verification,
-                        lens = lens
+                        lens = lens,
+                        flashDiagnostics = flashDiag
                     )
                 )
             }
@@ -1012,8 +1373,17 @@ class NativeCamera2Engine(
         } catch (e: Exception) {
             rawImg?.close()
             outFile.delete()
+            val failedToken = pendingCaptureToken
+            flashSyncController.onErrorOrCancelled("I/O error", failedToken)
+            val flashDiag = flashSyncController.latestDiagnostics
+            pendingCaptureToken = 0L
+            pendingOnShutterCapturing = null
+            pendingOnScreenFlashChanged = null
             isCaptureInFlight.set(false)
-            postMain { onError?.invoke("Failed to write captured photo: ${e.localizedMessage ?: "I/O error"}") }
+            postMain {
+                currentCallbacks?.onFlashDiagnosticsUpdated(flashDiag)
+                onError?.invoke("Failed to write captured photo: ${e.localizedMessage ?: "I/O error"}")
+            }
             if (pendingBackgroundTeardown.getAndSet(false)) {
                 shutdownCameraAndThreadInternal()
             }
@@ -1022,6 +1392,25 @@ class NativeCamera2Engine(
 
     private fun abortPendingCapture(message: String) {
         cameraHandler?.removeCallbacks(captureTimeoutRunnable)
+        cameraHandler?.removeCallbacks(flashMeteringTickRunnable)
+        val token = pendingCaptureToken
+        val hadScreenFlash = flashSyncController.isScreenFlashActive
+        val hadIllumination = flashSyncController.isContinuousIlluminationActive || activeFlashOverrides != null
+        flashSyncController.onErrorOrCancelled(message, token.takeIf { it != 0L })
+        val flashDiag = flashSyncController.latestDiagnostics
+        if (BuildConfig.DEBUG) {
+            runCatching { Log.w(TAG, "Capture aborted: ${flashDiag.formatCompactSummary()}") }
+        }
+        if (hadIllumination || hadScreenFlash) {
+            releaseFlashHardwareImmediate(
+                cancelTriggers = true,
+                disableScreenFlash = hadScreenFlash,
+                restoreRepeatingPreview = !pendingBackgroundTeardown.get()
+            )
+        } else {
+            activeFlashOverrides = null
+        }
+
         pendingRawImage?.close()
         pendingRawImage = null
         pendingStillBytes = null
@@ -1030,11 +1419,17 @@ class NativeCamera2Engine(
         pendingCaptureFile = null
         pendingRawFile?.delete()
         pendingRawFile = null
+        pendingCaptureToken = 0L
         val onError = pendingOnError
         pendingOnSuccess = null
         pendingOnError = null
+        pendingOnShutterCapturing = null
+        pendingOnScreenFlashChanged = null
         isCaptureInFlight.set(false)
-        postMain { onError?.invoke(message) }
+        postMain {
+            currentCallbacks?.onFlashDiagnosticsUpdated(flashDiag)
+            onError?.invoke(message)
+        }
     }
 
     /**
@@ -1051,9 +1446,11 @@ class NativeCamera2Engine(
 
     /**
      * Strict background battery-preservation teardown called on ON_PAUSE / ON_STOP / screen lock:
+     * - Immediately turns off any active LED torch / screen flash so illumination can NEVER remain stuck on.
      * - Immediately stops repeating camera preview to halt sensor/ISP power draw at once.
-     * - If an essential still capture is actively finalizing to disk, allows a brief bounded grace
-     *   window so the photograph is never lost, then immediately closes hardware and quits the thread.
+     * - If an essential still capture is actively finalizing to disk (already past sensor capture),
+     *   allows a brief bounded grace window so the photograph is never lost, then immediately closes
+     *   hardware and quits the thread.
      * - Otherwise immediately closes CameraDevice, CaptureSession, ImageReaders, and quits the
      *   Camera2 HandlerThread so ZERO background threads or camera sensors remain active.
      */
@@ -1061,8 +1458,26 @@ class NativeCamera2Engine(
         openGeneration.incrementAndGet()
         val handler = cameraHandler ?: return
         handler.post {
+            // Immediately release any active flash illumination before pausing preview or closing
+            if (activeFlashOverrides != null || flashSyncController.isContinuousIlluminationActive || flashSyncController.isScreenFlashActive) {
+                val hadScreen = flashSyncController.isScreenFlashActive
+                releaseFlashHardwareImmediate(
+                    cancelTriggers = true,
+                    disableScreenFlash = hadScreen,
+                    restoreRepeatingPreview = false
+                )
+            }
             runCatching { captureSession?.stopRepeating() }
-            if (isCaptureInFlight.get()) {
+
+            // Only grant the background grace window if sensor capture is already complete and
+            // bytes are actively finalizing to disk; if we were still metering flash, cancel immediately!
+            val alreadyFinalizingToDisk = isCaptureInFlight.get() &&
+                flashSyncController.state in setOf(
+                    FlashCaptureState.CAPTURE_COMPLETED,
+                    FlashCaptureState.FLASH_RELEASED,
+                    FlashCaptureState.IMAGE_PROCESSING
+                )
+            if (alreadyFinalizingToDisk) {
                 pendingBackgroundTeardown.set(true)
                 handler.removeCallbacks(backgroundGraceRunnable)
                 handler.postDelayed(backgroundGraceRunnable, BACKGROUND_CAPTURE_GRACE_MS)
@@ -1085,6 +1500,23 @@ class NativeCamera2Engine(
     }
 
     private fun closeCameraInternal() {
+        cameraHandler?.removeCallbacks(flashMeteringTickRunnable)
+        cameraHandler?.removeCallbacks(captureTimeoutRunnable)
+        cameraHandler?.removeCallbacks(backgroundGraceRunnable)
+
+        if (activeFlashOverrides != null || flashSyncController.isContinuousIlluminationActive || flashSyncController.isScreenFlashActive) {
+            val hadScreen = flashSyncController.isScreenFlashActive
+            flashSyncController.onErrorOrCancelled("Camera session closed")
+            releaseFlashHardwareImmediate(
+                cancelTriggers = false,
+                disableScreenFlash = hadScreen,
+                restoreRepeatingPreview = false
+            )
+        } else {
+            activeFlashOverrides = null
+            flashSyncController.onErrorOrCancelled("Camera session closed")
+        }
+
         runCatching { captureSession?.stopRepeating() }
         runCatching { captureSession?.close() }
         captureSession = null
@@ -1098,8 +1530,6 @@ class NativeCamera2Engine(
         runCatching { rawImageReader?.close() }
         rawImageReader = null
 
-        cameraHandler?.removeCallbacks(captureTimeoutRunnable)
-        cameraHandler?.removeCallbacks(backgroundGraceRunnable)
         pendingRawImage?.close()
         pendingRawImage = null
         val interruptedOnError = pendingOnError
@@ -1108,12 +1538,15 @@ class NativeCamera2Engine(
             pendingCaptureFile?.delete()
             pendingRawFile?.delete()
         }
+        pendingCaptureToken = 0L
         pendingStillBytes = null
         pendingCaptureResult = null
         pendingCaptureFile = null
         pendingRawFile = null
         pendingOnSuccess = null
         pendingOnError = null
+        pendingOnShutterCapturing = null
+        pendingOnScreenFlashChanged = null
         if (wasCaptureInFlight && interruptedOnError != null) {
             postMain { interruptedOnError.invoke("Camera capture interrupted.") }
         }

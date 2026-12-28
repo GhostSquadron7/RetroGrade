@@ -13,6 +13,7 @@ import android.util.Size
 import android.view.Display
 import android.view.OrientationEventListener
 import android.view.Surface
+import android.view.WindowManager
 import com.example.imaging.ImageOrientationNormalizer
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -27,7 +28,9 @@ import androidx.camera.lifecycle.ProcessCameraProvider
 import androidx.camera.view.PreviewView
 import coil.request.ImageRequest
 import com.example.BuildConfig
+import com.example.camera.CameraFlashMode
 import com.example.camera.CameraHardwareInspector
+import com.example.camera.FlashCaptureDiagnostics
 import com.example.camera.LensVerificationState
 import com.example.camera.LiveFilterCameraView
 import com.example.camera.NativeCamera2Callbacks
@@ -85,6 +88,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AddPhotoAlternate
 import androidx.compose.material.icons.filled.CameraAlt
 import androidx.compose.material.icons.filled.Cameraswitch
+import androidx.compose.material.icons.filled.FlashAuto
 import androidx.compose.material.icons.filled.FlashOff
 import androidx.compose.material.icons.filled.FlashOn
 import androidx.compose.material.icons.filled.Flip
@@ -223,6 +227,40 @@ fun CameraScreen(
     var fallbackToPreviewView by remember { mutableStateOf(false) }
     var bindRetryTrigger by remember { mutableIntStateOf(0) }
     var screenFlashActive by remember { mutableStateOf(false) }
+    var savedWindowBrightness by remember { mutableStateOf<Float?>(null) }
+
+    // Safely maximize Activity window brightness ONLY while front screen-flash is active
+    // and immediately restore the user's previous window brightness afterward (never touching Settings.System).
+    LaunchedEffect(screenFlashActive) {
+        val window = context.findActivity()?.window ?: return@LaunchedEffect
+        val lp = window.attributes
+        if (screenFlashActive) {
+            if (savedWindowBrightness == null) {
+                savedWindowBrightness = lp.screenBrightness
+            }
+            if (lp.screenBrightness != WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_FULL) {
+                lp.screenBrightness = WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_FULL
+                window.attributes = lp
+            }
+        } else if (savedWindowBrightness != null) {
+            lp.screenBrightness = savedWindowBrightness ?: WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE
+            window.attributes = lp
+            savedWindowBrightness = null
+        }
+    }
+    DisposableEffect(Unit) {
+        onDispose {
+            val prev = savedWindowBrightness
+            if (prev != null) {
+                context.findActivity()?.window?.let { window ->
+                    val lp = window.attributes
+                    lp.screenBrightness = prev
+                    window.attributes = lp
+                }
+                savedWindowBrightness = null
+            }
+        }
+    }
     var showPresetBrowser by remember { mutableStateOf(false) }
     var showPresetBadgeOverlay by remember { mutableStateOf(false) }
     var presetBadgeInitialized by remember { mutableStateOf(false) }
@@ -329,10 +367,18 @@ fun CameraScreen(
                 Lifecycle.Event.ON_PAUSE,
                 Lifecycle.Event.ON_STOP -> {
                     isLifecyclePaused = true
-                    // Aggressively stop preview, finish any in-flight still save safely, and quit Camera2 thread
+                    // Aggressively release flash, stop preview, finish any post-exposure save safely, and quit Camera2 thread
                     nativeCameraEngine.suspendForBackground()
                     liveFilterViewRef?.onPause()
                     screenFlashActive = false
+                    savedWindowBrightness?.let { prev ->
+                        context.findActivity()?.window?.let { window ->
+                            val lp = window.attributes
+                            lp.screenBrightness = prev
+                            window.attributes = lp
+                        }
+                        savedWindowBrightness = null
+                    }
                     countdownJob?.cancel()
                     countdownJob = null
                     viewModel.updateTimerCountdown(0)
@@ -569,7 +615,7 @@ fun CameraScreen(
             displayRotation = displayRotation,
             performanceProfile = performanceConfig.effectiveProfile,
             manualControls = uiState.manualControls,
-            flashEnabled = uiState.flashEnabled,
+            flashMode = uiState.flashMode,
             zoomMode = uiState.zoomMode,
             requestedOverallZoom = uiState.zoomRatio,
             sensorRelativeZoom = uiState.sensorRelativeZoom,
@@ -596,6 +642,10 @@ fun CameraScreen(
                     viewModel.onSessionConfigurationError(lens, error)
                 }
 
+                override fun onFlashDiagnosticsUpdated(diagnostics: FlashCaptureDiagnostics) {
+                    viewModel.onFlashDiagnosticsUpdated(diagnostics)
+                }
+
                 override fun onCameraError(message: String) {
                     viewModel.setCameraError(message)
                 }
@@ -617,13 +667,13 @@ fun CameraScreen(
         uiState.manualControls.oisEnabled,
         uiState.manualControls.useMaxResolutionMode,
         uiState.manualControls.selectedOpticalFocalLengthMm,
-        uiState.flashEnabled,
+        uiState.flashMode,
         fallbackToPreviewView
     ) {
         if (!fallbackToPreviewView && hasCameraPermission && activeLens != null) {
             nativeCameraEngine.updateControls(
                 controls = uiState.manualControls,
-                flashEnabled = uiState.flashEnabled
+                flashMode = uiState.flashMode
             )
         }
     }
@@ -707,8 +757,12 @@ fun CameraScreen(
                 }
 
                 val finalSelector = CameraHardwareInspector.buildCameraSelectorForId(targetCamera.cameraId)
-                val initialFlashMode = if (uiState.flashEnabled && targetCamera.hasFlashUnit) {
-                    ImageCapture.FLASH_MODE_ON
+                val initialFlashMode = if (targetCamera.hasFlashUnit) {
+                    when (uiState.flashMode) {
+                        CameraFlashMode.ON -> ImageCapture.FLASH_MODE_ON
+                        CameraFlashMode.AUTO -> ImageCapture.FLASH_MODE_AUTO
+                        CameraFlashMode.OFF -> ImageCapture.FLASH_MODE_OFF
+                    }
                 } else {
                     ImageCapture.FLASH_MODE_OFF
                 }
@@ -760,9 +814,13 @@ fun CameraScreen(
         }
     }
 
-    LaunchedEffect(uiState.flashEnabled, uiState.hasHardwareFlash, imageCapture) {
-        imageCapture?.flashMode = if (uiState.flashEnabled && uiState.hasHardwareFlash) {
-            ImageCapture.FLASH_MODE_ON
+    LaunchedEffect(uiState.flashMode, uiState.hasHardwareFlash, imageCapture) {
+        imageCapture?.flashMode = if (uiState.hasHardwareFlash) {
+            when (uiState.flashMode) {
+                CameraFlashMode.ON -> ImageCapture.FLASH_MODE_ON
+                CameraFlashMode.AUTO -> ImageCapture.FLASH_MODE_AUTO
+                CameraFlashMode.OFF -> ImageCapture.FLASH_MODE_OFF
+            }
         } else {
             ImageCapture.FLASH_MODE_OFF
         }
@@ -801,23 +859,19 @@ fun CameraScreen(
         }
 
         scope.launch {
-            try {
-                if (useScreenFlashSimulation) {
-                    screenFlashActive = true
-                    delay(180)
-                }
-
+            fun fireShutterFeedback() {
                 viewModel.soundAndHaptics.playShutter()
-
-                launch {
+                scope.launch {
                     flashAlpha.snapTo(0.88f)
                     flashAlpha.animateTo(0f, animationSpec = tween(240))
                 }
-                launch {
+                scope.launch {
                     shutterCurtainProgress.animateTo(0.82f, animationSpec = tween(75))
                     shutterCurtainProgress.animateTo(0f, animationSpec = tween(200))
                 }
+            }
 
+            try {
                 val currentRot = context.getSystemService(DisplayManager::class.java)
                     ?.getDisplay(Display.DEFAULT_DISPLAY)?.rotation ?: Surface.ROTATION_0
                 val effectiveDeviceCwDegrees = physicalDeviceOrientationDegrees
@@ -828,13 +882,19 @@ fun CameraScreen(
                 )
 
                 if (usingNativeEngine) {
+                    // NativeCamera2Engine manages capture-synchronized LED torch metering,
+                    // native AE precapture, and front external-flash AE convergence directly
+                    // from live Camera2 CaptureResult metadata and releases flash immediately
+                    // on sensor capture completion.
                     nativeCameraEngine.captureStillPhoto(
                         outputFile = outFile,
                         rawDngFile = rawFile,
-                        flashEnabled = uiState.flashEnabled,
+                        flashMode = uiState.flashMode,
                         mirrorHorizontal = mirrorSelfie,
                         displayRotation = currentRot,
                         deviceOrientationDegrees = physicalDeviceOrientationDegrees,
+                        onShutterCapturing = { fireShutterFeedback() },
+                        onScreenFlashChanged = { active -> screenFlashActive = active },
                         onSuccess = { outcome ->
                             screenFlashActive = false
                             viewModel.onRealCaptureSaved(outcome.jpegFile, capturedInLandscape)
@@ -853,6 +913,12 @@ fun CameraScreen(
                         viewModel.onCaptureFailed("Camera not ready.")
                         return@launch
                     }
+                    if (useScreenFlashSimulation) {
+                        screenFlashActive = true
+                        // Allow screen brightness ramp & CameraX AE settle before fallback capture
+                        delay(300)
+                    }
+                    fireShutterFeedback()
                     capture.targetRotation = effectiveCaptureRotation
                     val metadata = ImageCapture.Metadata().apply {
                         isReversedHorizontal = mirrorSelfie
@@ -1007,9 +1073,13 @@ fun CameraScreen(
                         modifier = Modifier.testTag("camera_flash_button")
                     ) {
                         Icon(
-                            imageVector = if (uiState.flashEnabled) Icons.Default.FlashOn else Icons.Default.FlashOff,
-                            contentDescription = stringResource(R.string.camera_flash_cd),
-                            tint = if (uiState.flashEnabled) TerracottaCoral else MaterialTheme.colorScheme.onSurfaceVariant,
+                            imageVector = when (uiState.flashMode) {
+                                CameraFlashMode.OFF -> Icons.Default.FlashOff
+                                CameraFlashMode.ON -> Icons.Default.FlashOn
+                                CameraFlashMode.AUTO -> Icons.Default.FlashAuto
+                            },
+                            contentDescription = "${stringResource(R.string.camera_flash_cd)}: ${uiState.flashMode.label}",
+                            tint = if (uiState.flashMode.isArmed) TerracottaCoral else MaterialTheme.colorScheme.onSurfaceVariant,
                             modifier = Modifier.size(22.dp)
                         )
                     }
@@ -1835,12 +1905,12 @@ fun CameraScreen(
             }
         }
 
-        // Front-camera full-screen warm flash illumination when taking a flash selfie
+        // Front-camera full-screen neutral light illumination during screen-flash metering & capture
         if (screenFlashActive) {
             Box(
                 modifier = Modifier
                     .fillMaxSize()
-                    .background(Color(0xFFFFFBF2).copy(alpha = 0.94f))
+                    .background(Color(0xFFFFFDF7))
                     .testTag("front_screen_flash_overlay")
             )
         }

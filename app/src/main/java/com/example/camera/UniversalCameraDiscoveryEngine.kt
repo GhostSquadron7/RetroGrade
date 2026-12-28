@@ -235,6 +235,42 @@ object UniversalCameraDiscoveryEngine {
                 ?: listOf(CaptureRequest.CONTROL_AWB_MODE_AUTO)
 
             val hasFlash = chars.get(CameraCharacteristics.FLASH_INFO_AVAILABLE) == true
+            val aeModes = chars.get(CameraCharacteristics.CONTROL_AE_AVAILABLE_MODES)?.toList()
+                ?.ifEmpty { listOf(CameraMetadata.CONTROL_AE_MODE_ON) }
+                ?: listOf(CameraMetadata.CONTROL_AE_MODE_ON)
+            val supportsAeLock = chars.get(CameraCharacteristics.CONTROL_AE_LOCK_AVAILABLE) == true
+            val supportsAwbLock = chars.get(CameraCharacteristics.CONTROL_AWB_LOCK_AVAILABLE) == true
+            val supportsAlwaysFlash = aeModes.contains(CameraMetadata.CONTROL_AE_MODE_ON_ALWAYS_FLASH)
+            val supportsAutoFlash = aeModes.contains(CameraMetadata.CONTROL_AE_MODE_ON_AUTO_FLASH)
+            val supportsExternalFlash = Build.VERSION.SDK_INT >= Build.VERSION_CODES.P &&
+                aeModes.contains(CameraMetadata.CONTROL_AE_MODE_ON_EXTERNAL_FLASH)
+            val flashMaxStrength = if (hasFlash && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                runCatching {
+                    chars.get(CameraCharacteristics.FLASH_INFO_STRENGTH_MAXIMUM_LEVEL) ?: 1
+                }.getOrDefault(1).coerceAtLeast(1)
+            } else {
+                1
+            }
+            val flashDefaultStrength = if (hasFlash && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                runCatching {
+                    chars.get(CameraCharacteristics.FLASH_INFO_STRENGTH_DEFAULT_LEVEL) ?: 1
+                }.getOrDefault(1).coerceIn(1, flashMaxStrength)
+            } else {
+                1
+            }
+            val supportsCaptureFlashStrength = if (
+                hasFlash &&
+                flashMaxStrength > 1 &&
+                Build.VERSION.SDK_INT >= Build.VERSION_CODES.VANILLA_ICE_CREAM
+            ) {
+                runCatching {
+                    chars.availableCaptureRequestKeys.any {
+                        it.name == CaptureRequest.FLASH_STRENGTH_LEVEL.name
+                    }
+                }.getOrDefault(false)
+            } else {
+                false
+            }
             val sceneModes = chars.get(CameraCharacteristics.CONTROL_AVAILABLE_SCENE_MODES) ?: IntArray(0)
             val supportsHdr = sceneModes.contains(CameraMetadata.CONTROL_SCENE_MODE_HDR)
 
@@ -279,6 +315,15 @@ object UniversalCameraDiscoveryEngine {
                 aeCompensationStepEv = aeCompStep.takeIf { it > 0f } ?: 0.5f,
                 supportedAwbModes = awbModes,
                 hasFlashUnit = hasFlash,
+                supportedAeModes = aeModes,
+                supportsAeLock = supportsAeLock,
+                supportsAwbLock = supportsAwbLock,
+                supportsAlwaysFlashAeMode = supportsAlwaysFlash,
+                supportsAutoFlashAeMode = supportsAutoFlash,
+                supportsExternalFlashAeMode = supportsExternalFlash,
+                flashMaxStrengthLevel = flashMaxStrength,
+                flashDefaultStrengthLevel = flashDefaultStrength,
+                supportsCaptureFlashStrengthControl = supportsCaptureFlashStrength,
                 supportsHdrSceneMode = supportsHdr,
                 supportsUltraHighResolution = supportsUltraHighRes,
                 supportsTapToFocus = maxAfRegions > 0 || maxAeRegions > 0,
@@ -706,12 +751,25 @@ object UniversalCameraDiscoveryEngine {
             }
             val snappedMag = if (isPrimaryRear || isPrimaryFront) 1f else OpticalCalibrationMath.snapDisplayMagnification(rawMag)
 
-            // Inherit parent flash & still capabilities when sub-camera delegates capture pipeline to logical parent
+            // Inherit parent flash & still capabilities ONLY when sub-camera routes through logical parent;
+            // standalone DIRECT_PHYSICAL sensors report their own honest flash availability.
             val subJpeg = snap.capabilities.maxJpegSize?.takeIf { it.width > 0 && it.height > 0 }
             val effectiveCapabilities = if (cand.logicalParent != null) {
+                val parentCaps = cand.logicalParent.capabilities
+                val routedViaParent = cand.routingMode != CameraRoutingMode.DIRECT_PHYSICAL
+                val inheritFlash = routedViaParent && !snap.capabilities.hasFlashUnit && parentCaps.hasFlashUnit
                 snap.capabilities.copy(
-                    hasFlashUnit = snap.capabilities.hasFlashUnit || cand.logicalParent.capabilities.hasFlashUnit,
-                    maxJpegSize = subJpeg ?: cand.logicalParent.capabilities.maxJpegSize
+                    hasFlashUnit = snap.capabilities.hasFlashUnit || inheritFlash,
+                    supportedAeModes = if (inheritFlash) parentCaps.supportedAeModes else snap.capabilities.supportedAeModes,
+                    supportsAeLock = snap.capabilities.supportsAeLock || (routedViaParent && parentCaps.supportsAeLock),
+                    supportsAwbLock = snap.capabilities.supportsAwbLock || (routedViaParent && parentCaps.supportsAwbLock),
+                    supportsAlwaysFlashAeMode = snap.capabilities.supportsAlwaysFlashAeMode || (inheritFlash && parentCaps.supportsAlwaysFlashAeMode),
+                    supportsAutoFlashAeMode = snap.capabilities.supportsAutoFlashAeMode || (inheritFlash && parentCaps.supportsAutoFlashAeMode),
+                    supportsExternalFlashAeMode = snap.capabilities.supportsExternalFlashAeMode || (routedViaParent && parentCaps.supportsExternalFlashAeMode),
+                    flashMaxStrengthLevel = if (inheritFlash) parentCaps.flashMaxStrengthLevel else snap.capabilities.flashMaxStrengthLevel,
+                    flashDefaultStrengthLevel = if (inheritFlash) parentCaps.flashDefaultStrengthLevel else snap.capabilities.flashDefaultStrengthLevel,
+                    supportsCaptureFlashStrengthControl = if (inheritFlash) parentCaps.supportsCaptureFlashStrengthControl else snap.capabilities.supportsCaptureFlashStrengthControl,
+                    maxJpegSize = subJpeg ?: parentCaps.maxJpegSize
                 )
             } else {
                 snap.capabilities

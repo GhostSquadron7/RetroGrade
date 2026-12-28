@@ -160,7 +160,17 @@ object CameraDiagnosticsReportBuilder {
                     appendLine("    HEIF Support: ${if (lens.capabilities.supportsHeif) "Yes" else "No"}")
                     appendLine("    Optical Stabilization (OIS): ${if (lens.capabilities.supportsOis) "Yes" else "No"} | Video Stabilization (EIS): ${if (lens.capabilities.supportsVideoStabilization) "Yes" else "No"}")
                     appendLine("    Manual Sensor (ISO/Shutter): ${if (lens.capabilities.supportsManualSensor) "Yes" else "No"} | Manual Focus: ${if (lens.capabilities.supportsManualFocus) "Yes" else "No"}")
-                    appendLine("    Flash Unit: ${if (lens.capabilities.hasFlashUnit) "Yes" else "No"} | Hardware Level: ${lens.hardwareLevelLabel}")
+                    val flashStrengthNote = if (lens.capabilities.supportsCaptureFlashStrengthControl && lens.capabilities.flashMaxStrengthLevel > 1) {
+                        " | Strength: ${lens.capabilities.flashDefaultStrengthLevel}/${lens.capabilities.flashMaxStrengthLevel}"
+                    } else {
+                        ""
+                    }
+                    appendLine(
+                        "    Flash Unit: ${if (lens.capabilities.hasFlashUnit) "Yes" else "No"} " +
+                            "(AE Lock: ${if (lens.capabilities.supportsAeLock) "Yes" else "No"}, " +
+                            "AWB Lock: ${if (lens.capabilities.supportsAwbLock) "Yes" else "No"}" +
+                            "$flashStrengthNote) | Hardware Level: ${lens.hardwareLevelLabel}"
+                    )
                     lens.restrictionReason?.let { reason ->
                         appendLine("    Restriction / Note: $reason")
                     }

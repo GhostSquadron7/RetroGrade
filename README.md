@@ -10,11 +10,11 @@ RetroGrade processes all camera photos and edits **100% locally on your device**
 
 ## Direct APK Download
 
-- **Latest Android APK (direct download):** [https://github.com/GhostSquadron7/SNAPORA/releases/download/v1.1.0/RetroGrade.apk](https://github.com/GhostSquadron7/SNAPORA/releases/download/v1.1.0/RetroGrade.apk)
-- **Source Code Repository:** [https://github.com/GhostSquadron7/Snapora](https://github.com/GhostSquadron7/Snapora)
-- **All Versions & Release History:** [https://github.com/GhostSquadron7/Snapora/releases](https://github.com/GhostSquadron7/Snapora/releases)
+- **Latest Android APK (direct download):** [https://github.com/GhostSquadron7/RetroGrade/releases/download/v1.2.0/RetroGrade.apk](https://github.com/GhostSquadron7/RetroGrade/releases/download/v1.2.0/RetroGrade.apk)
+- **Source Code Repository:** [https://github.com/GhostSquadron7/RetroGrade](https://github.com/GhostSquadron7/RetroGrade)
+- **All Versions & Release History:** [https://github.com/GhostSquadron7/RetroGrade/releases](https://github.com/GhostSquadron7/RetroGrade/releases)
 
-> **Note:** If the direct APK download link returns **404 Not Found**, check the [Releases page](https://github.com/GhostSquadron7/Snapora/releases) until the first release (`v0.1.0`) has finished publishing.
+> **Note:** If the direct APK download link returns **404 Not Found**, check the [Releases page](https://github.com/GhostSquadron7/RetroGrade/releases) until the first release (`v0.1.0`) has finished publishing.
 
 ---
 

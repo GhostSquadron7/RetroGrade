@@ -8,21 +8,20 @@ RetroGrade processes all camera photos, film presets, print frames, and edits **
 
 ---
 
-## Direct APK Download (v1.3.1)
+## Direct APK Download (v1.3.2)
 
-- **Latest Stable Android APK (v1.3.1):** [https://github.com/GhostSquadron7/RetroGrade/releases/download/v1.3.1/RetroGrade.apk](https://github.com/GhostSquadron7/RetroGrade/releases/download/v1.3.1/RetroGrade.apk)
+- **Latest Stable Android APK (v1.3.2):** [https://github.com/GhostSquadron7/RetroGrade/releases/download/v1.3.2/RetroGrade.apk](https://github.com/GhostSquadron7/RetroGrade/releases/download/v1.3.2/RetroGrade.apk)
 - **Always-Latest Direct Download:** [https://github.com/GhostSquadron7/RetroGrade/releases/latest/download/RetroGrade.apk](https://github.com/GhostSquadron7/RetroGrade/releases/latest/download/RetroGrade.apk)
 - **Source Code Repository:** [https://github.com/GhostSquadron7/RetroGrade](https://github.com/GhostSquadron7/RetroGrade)
 - **All Versions & Release History:** [https://github.com/GhostSquadron7/RetroGrade/releases](https://github.com/GhostSquadron7/RetroGrade/releases)
 
 ---
 
-## What's New in v1.3.1
+## What's New in v1.3.2
 
-- **Seamless Physical & Logical Lens Switching:** Eliminates redundant camera device/session teardowns during logical multi-camera zoom transitions, reuses open logical `CameraDevice` instances across physical-stream switches, holds the last preview frame cleanly with atomic color-normalization staging to avoid black flashes, and prevents lens hunting near crossover thresholds via adaptive focal-gap hysteresis and short switch cooldowns.
-- **Smooth Hardware Zoom Transitions:** Coalesces rapid pinch/slider zoom gestures onto the Camera2 handler thread and applies smooth logarithmic ease-out zoom glides for quick-access stops (`0.5× | 1× | 2× | 3× | 6× | 8×`, capped at `10×`) while snapping immediately when the shutter is pressed.
-- **Intelligent Autofocus & Sensor-Accurate Tap-to-Focus:** Maps viewfinder taps accurately across sensor orientation, display rotation, front-camera mirroring, aspect-ratio crop, and active zoom crop; tracks real Camera2/CameraX AF lock states (`FOCUSING`, `LOCKED_SUCCESS`, `LOCKED_FAILED`); cancels obsolete AF triggers; resumes continuous picture autofocus automatically; optimizes close-up/macro lens selection in Smart Hybrid mode; and waits briefly (up to 450 ms) for scanning AF to settle on non-flash shots.
-- **Exposure, OIS Stabilization & Centralized Camera State:** Preserves AE/AF metering regions across tap-to-focus, keeps OIS active while preventing EIS video-stabilization interference on still streams, and coordinates camera lifecycle transitions through a centralized `CameraEngineState` state machine with clean background/pause resource teardown.
+- **Permanent Release Signing Identity:** Official GitHub Releases now strictly require permanent production signing credentials (`assembleRelease`) and run mandatory Android `apksigner` signature verification, certificate SHA-256 fingerprint pinning, and `aapt2` manifest checks before publishing — permanently eliminating signing certificate mismatches on future updates.
+- **Smarter In-App Update Verification & Migration Guidance:** `update.json` now publishes the verified `signingCertSha256` fingerprint separately from the APK file `sha256` checksum. If an older debug-signed testing build detects a signing mismatch, RetroGrade stops repeatedly offering the incompatible APK download and shows clear photo-safe migration steps without ever weakening signature security.
+- **Includes All v1.3.1 & v1.3.0 Improvements:** Seamless lens switching, intelligent autofocus, OIS/AE stabilization, 8 Poster Frames, automatic RetroGrade Signature watermark, physical Volume Button Shutter & Zoom, and the `0.5× | 1× | 2× | 3× | 6× | 8×` zoom selector (`10×` cap).
 
 ---
 
@@ -40,7 +39,7 @@ RetroGrade processes all camera photos, film presets, print frames, and edits **
 
 ## Compatibility & App Details
 
-- **Current Version:** `v1.3.1` (`versionCode = 5`)
+- **Current Version:** `v1.3.2` (`versionCode = 6`)
 - **Minimum Android Version:** Android 8.0 Oreo (**API 26**)
 - **Target / Compile SDK:** Android API 36
 - **Application ID:** `com.aistudio.snapora.vxkrmp`
@@ -50,18 +49,23 @@ RetroGrade processes all camera photos, film presets, print frames, and edits **
 
 ## Installation & Updating on Android
 
-### Updating from an Existing RetroGrade Installation (v1.3.0 → v1.3.1)
+### Updating from a Permanently Signed Release (`v1.3.2+`)
 1. Open **RetroGrade → Settings → Check for Updates**.
-2. Tap **Download & Install** when **v1.3.1** appears.
-3. RetroGrade verifies the APK's SHA-256 checksum, application ID, `versionCode`, and signing certificate before launching Android's native installer — all saved photos, edits, and settings are preserved in place.
+2. Tap **Download & Install** when a newer version appears.
+3. RetroGrade verifies the APK's SHA-256 file checksum, signing certificate SHA-256 fingerprint, application ID, and `versionCode` before launching Android's native installer — all saved photos, edits, and settings are preserved in place.
+
+### One-Time Migration from Earlier Testing Builds (`v1.3.0` / `v1.3.1`)
+Earlier `v1.3.0` and `v1.3.1` GitHub testing releases were signed with ephemeral CI debug keys whose private keys were destroyed when those CI runners finished. Because Android requires matching signing certificates for in-place updates, migrating from those testing builds to the permanent `v1.3.2+` release key requires a one-time manual reinstall:
+1. **Export/preserve your photos first:** Open RetroGrade's **Print Box** and export/save any prints you want to keep into device storage (`Pictures/RetroGrade`). Already-saved gallery images remain safe in shared storage.
+2. **Note your preferences:** Uninstalling removes app-private Print Box edit history, favorite presets, and Settings preferences.
+3. **Uninstall the older testing build manually** (RetroGrade will never uninstall itself automatically).
+4. **Install `RetroGrade.apk` (`v1.3.2`)** from GitHub Releases. Every release from `v1.3.2` onward uses the same permanent signing key so future updates install smoothly in place.
 
 ### First-Time Installation
 1. Open the [direct download link](https://github.com/GhostSquadron7/RetroGrade/releases/latest/download/RetroGrade.apk) in your phone's browser.
 2. Once `RetroGrade.apk` finishes downloading, tap it in your notifications or **Files** app.
 3. If Android prompts you, allow **Install unknown apps** for your browser or Files app.
 4. Tap **Install**, launch **RetroGrade**, and grant **Camera** permission to start shooting instant prints.
-
-> **Signing Compatibility Notice:** Upgrades between matching-signed builds install directly over previous versions without uninstalling. When switching between a debug-signed testing APK and a production-signed release APK, Android requires uninstalling the mismatched build first.
 
 ---
 
@@ -80,27 +84,37 @@ RetroGrade processes all camera photos, film presets, print frames, and edits **
 - Compiles Kotlin, runs Android Lint (`:app:lintDebug`), executes all JVM/Robolectric unit tests (`:app:testDebugUnitTest`), builds `RetroGrade.apk`, and uploads downloadable artifacts.
 
 ### Automatic GitHub Releases (`.github/workflows/android-release.yml`)
-Whenever a version tag starting with `v` is published (e.g., `v1.3.1`):
+Whenever a version tag starting with `v` is published (e.g., `v1.3.2`):
 
 ```bash
-git tag v1.3.1
-git push origin v1.3.1
+git tag v1.3.2
+git push origin v1.3.2
 ```
 
 GitHub Actions automatically:
-1. Runs Android Lint and all unit/Robolectric tests.
-2. Builds the APK (signed production APK + AAB when signing secrets are configured, or debug-signed testing APK otherwise).
-3. Verifies `RetroGrade.apk`, computes `RetroGrade.apk.sha256`, and generates `update.json` containing the exact `applicationId`, `versionName`, `versionCode`, `minSdk`, `apkFileName`, `apkSizeBytes`, and `sha256`.
-4. Publishes a **stable GitHub Release** with `RetroGrade.apk`, `RetroGrade.apk.sha256`, and `update.json` attached.
+1. Fails fast if permanent production signing secrets or the pinned public certificate fingerprint are missing (debug-signed APKs are **never** published to Releases).
+2. Runs Android Lint (`:app:lintDebug`, `:app:lintVitalRelease`) and all unit/Robolectric tests.
+3. Builds the permanently signed release APK & AAB via `:app:assembleRelease :app:bundleRelease` and deletes the temporary keystore file on exit.
+4. Runs `.github/scripts/verify-release-apk.sh` (`apksigner verify --print-certs` + `aapt2 dump badging`) to confirm signature validity, non-debug DN, exact certificate SHA-256 pin match, `applicationId`, `versionName`, `versionCode`, `minSdk`, and generates `RetroGrade.apk.sha256` + `update.json` (including both `sha256` and `signingCertSha256`).
+5. Publishes a **stable GitHub Release** with `RetroGrade.apk`, `RetroGrade.apk.sha256`, `update.json`, and `RetroGrade.aab`.
 
-### Production Signing Secrets
-Configure these repository secrets under **Settings → Secrets and variables → Actions** (never commit keystores or passwords):
+### Permanent Release Signing Configuration
+Official releases are signed with the permanent release keystore (`retrograde-release.jks`, JKS format, alias `retrograde`, RSA 2048-bit, 36,500-day validity — stored securely offline and **never committed to Git**).
 
-| GitHub Secret | Description |
-| --- | --- |
-| `KEYSTORE_BASE64` | Base64-encoded upload keystore (`base64 -w 0 my-upload-key.jks`) |
-| `STORE_PASSWORD` | Keystore password |
-| `KEY_PASSWORD` | Key password for the `upload` alias |
+Configured under **GitHub Repository → Settings → Secrets and variables → Actions**:
+
+| Secret / Variable | Requirement | Description |
+| --- | --- | --- |
+| `KEYSTORE_BASE64` | Required Secret | Single-line Base64-encoded `retrograde-release.jks` |
+| `STORE_PASSWORD` | Required Secret | Keystore password |
+| `KEY_PASSWORD` | Required Secret | Key password for alias `retrograde` |
+| `EXPECTED_SIGNING_CERT_SHA256` | Optional Variable/Secret | Public 64-hex SHA-256 certificate fingerprint to lock future builds against accidental key rotation (or store in `signing/expected-release-cert-sha256.txt`) |
+
+To inspect the public SHA-256 fingerprint locally (never share private keys or passwords):
+
+```bash
+keytool -list -v -keystore retrograde-release.jks -alias retrograde | grep "SHA256:"
+```
 
 ---
 
@@ -120,6 +134,7 @@ Configure these repository secrets under **Settings → Secrets and variables �
 
 ## Version History
 
+- **`v1.3.2` (`versionCode 6`) — Permanent Release Signing & Seamless Updates:** Mandated permanent release signing (`assembleRelease`) in GitHub Actions with `apksigner` certificate-pin verification and `aapt2` manifest checks, removed debug-signed release fallbacks, added `signingCertSha256` to `update.json`, and enhanced in-app signing mismatch detection to stop repeated incompatible download prompts and show photo-safe migration guidance.
 - **`v1.3.1` (`versionCode 5`) — Seamless Camera & Autofocus Optimization:** Zero-rebind logical zoom switching, CameraDevice reuse on physical-stream switches, preview frame retention with atomic sensor color-norm staging, coalesced smooth hardware zoom glides, orientation/crop-aware tap-to-focus with real AF lock telemetry and bounded shutter AF readiness, close-up macro optimization in Smart Hybrid mode, OIS/EIS interference prevention, and centralized `CameraEngineState` lifecycle management.
 - **`v1.3.0` (`versionCode 4`) — Creative Frames, Signature & In-App Updates:** Added 8 new layered Poster Collection frames with editable text areas on Postcard & Art Print, automatic default RetroGrade Signature watermark on every capture across all modes, native GitHub in-app update checker with verified streaming APK installation, physical Volume Button Shutter & Zoom, and updated `0.5× | 1× | 2× | 3× | 6× | 8×` zoom selector with a 10× maximum hybrid zoom cap.
 - **`v1.2.0` (`versionCode 3`):** Native camera flash synchronization & exposure metering fix, Vintage Heritage & Modern Minimalist print frame customization studio, 26 curated film presets, Universal Hybrid Optical & Digital Zoom Engine, and developer credit in Settings.
@@ -134,7 +149,7 @@ Found an issue or device-specific camera quirk? Open an issue at [https://github
 
 Please include:
 1. Device model and Android version (e.g., Pixel 8, Android 15).
-2. RetroGrade version (e.g., `v1.3.1`).
+2. RetroGrade version (e.g., `v1.3.2`).
 3. Steps to reproduce and whether it happened on front or rear camera.
 
 ---

@@ -16,8 +16,8 @@ android {
     applicationId = "com.aistudio.snapora.vxkrmp"
     minSdk = 26
     targetSdk = 36
-    versionCode = 5
-    versionName = "1.3.1"
+    versionCode = 6
+    versionName = "1.3.2"
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
   }
@@ -26,10 +26,10 @@ android {
   // and updating Android apps in AI Studio.
   signingConfigs {
     create("release") {
-      val keystorePath = System.getenv("KEYSTORE_PATH") ?: "${rootDir}/my-upload-key.jks"
+      val keystorePath = System.getenv("KEYSTORE_PATH") ?: "${rootDir}/retrograde-release.jks"
       storeFile = file(keystorePath)
       storePassword = System.getenv("STORE_PASSWORD")
-      keyAlias = "upload"
+      keyAlias = System.getenv("KEY_ALIAS") ?: "retrograde"
       keyPassword = System.getenv("KEY_PASSWORD")
     }
     create("debugConfig") {

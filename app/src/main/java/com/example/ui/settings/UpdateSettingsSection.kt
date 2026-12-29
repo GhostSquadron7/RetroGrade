@@ -547,7 +547,64 @@ internal fun UpdatesSettingsCardContent(
 
                         is UpdateStatus.Error -> {
                             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                                if (status.canRetryDownload && status.release != null) {
+                                if (status.isSigningMismatch) {
+                                    Surface(
+                                        shape = RoundedCornerShape(14.dp),
+                                        color = TerracottaCoral.copy(alpha = 0.08f),
+                                        border = BorderStroke(1.dp, TerracottaCoral.copy(alpha = 0.35f)),
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .testTag("settings_update_signing_mismatch_card")
+                                    ) {
+                                        Column(
+                                            modifier = Modifier.padding(12.dp),
+                                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                                        ) {
+                                            Row(
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                            ) {
+                                                Icon(
+                                                    imageVector = Icons.Default.Security,
+                                                    contentDescription = null,
+                                                    tint = TerracottaCoral,
+                                                    modifier = Modifier.size(18.dp)
+                                                )
+                                                Text(
+                                                    text = stringResource(R.string.updates_signing_mismatch_title),
+                                                    style = MaterialTheme.typography.labelLarge,
+                                                    color = MaterialTheme.colorScheme.onSurface
+                                                )
+                                            }
+                                            Text(
+                                                text = stringResource(R.string.updates_signing_mismatch_guidance),
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                lineHeight = 18.sp
+                                            )
+                                            Button(
+                                                onClick = onViewGitHubReleases,
+                                                shape = RoundedCornerShape(14.dp),
+                                                colors = ButtonDefaults.buttonColors(
+                                                    containerColor = TerracottaCoral,
+                                                    contentColor = Color.White
+                                                ),
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .heightIn(min = 48.dp)
+                                                    .testTag("settings_update_open_release_button")
+                                            ) {
+                                                Icon(
+                                                    imageVector = Icons.AutoMirrored.Filled.OpenInNew,
+                                                    contentDescription = null,
+                                                    modifier = Modifier.size(18.dp)
+                                                )
+                                                Spacer(modifier = Modifier.width(8.dp))
+                                                Text(stringResource(R.string.updates_open_github_release_button))
+                                            }
+                                        }
+                                    }
+                                } else if (status.canRetryDownload && status.release != null) {
                                     Button(
                                         onClick = { onDownloadAndInstall(status.release) },
                                         shape = RoundedCornerShape(14.dp),

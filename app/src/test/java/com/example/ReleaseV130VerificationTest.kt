@@ -134,36 +134,36 @@ class ReleaseV130VerificationTest {
     )
 
     @Test
-    fun versionIdentityMatchesV131ReleaseMetadata() {
-        assertEquals("1.3.1", BuildConfig.VERSION_NAME)
-        assertEquals(5, BuildConfig.VERSION_CODE)
+    fun versionIdentityMatchesV132ReleaseMetadata() {
+        assertEquals("1.3.2", BuildConfig.VERSION_NAME)
+        assertEquals(6, BuildConfig.VERSION_CODE)
         assertEquals("com.aistudio.snapora.vxkrmp", BuildConfig.APPLICATION_ID)
         assertEquals("https://github.com/GhostSquadron7/RetroGrade/releases", UpdateConstants.RELEASES_URL)
         assertTrue(
-            "Remote v1.3.1 (code 5) must be detected as newer than installed v1.3.0 (code 4)",
+            "Remote v1.3.2 (code 6) must be detected as newer than installed v1.3.1 (code 5)",
             VersionComparator.isUpdateAvailable(
-                installedVersionName = "1.3.0",
-                installedVersionCode = 4L,
+                installedVersionName = "1.3.1",
+                installedVersionCode = 5L,
                 remoteVersionName = BuildConfig.VERSION_NAME,
                 remoteVersionCode = BuildConfig.VERSION_CODE.toLong()
             )
         )
         assertFalse(
-            "Installed v1.3.1 (code 5) must be UpToDate against remote v1.3.1 (code 5)",
-            VersionComparator.isUpdateAvailable(
-                installedVersionName = BuildConfig.VERSION_NAME,
-                installedVersionCode = BuildConfig.VERSION_CODE.toLong(),
-                remoteVersionName = "1.3.1",
-                remoteVersionCode = 5L
-            )
-        )
-        assertTrue(
-            "Remote v1.3.2 (code 6) must be detected as newer than v1.3.1 (code 5)",
+            "Installed v1.3.2 (code 6) must be UpToDate against remote v1.3.2 (code 6)",
             VersionComparator.isUpdateAvailable(
                 installedVersionName = BuildConfig.VERSION_NAME,
                 installedVersionCode = BuildConfig.VERSION_CODE.toLong(),
                 remoteVersionName = "1.3.2",
                 remoteVersionCode = 6L
+            )
+        )
+        assertTrue(
+            "Remote v1.3.3 (code 7) must be detected as newer than v1.3.2 (code 6)",
+            VersionComparator.isUpdateAvailable(
+                installedVersionName = BuildConfig.VERSION_NAME,
+                installedVersionCode = BuildConfig.VERSION_CODE.toLong(),
+                remoteVersionName = "1.3.3",
+                remoteVersionCode = 7L
             )
         )
     }

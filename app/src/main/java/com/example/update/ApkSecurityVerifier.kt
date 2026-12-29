@@ -27,6 +27,15 @@ interface ApkPackageInspector {
     fun inspectArchive(apkFile: File): InspectedApkInfo?
 }
 
+enum class ApkVerificationFailureKind {
+    SIGNING_MISMATCH,
+    INTEGRITY_OR_CORRUPT,
+    VERSION_OR_DOWNGRADE,
+    PACKAGE_MISMATCH,
+    DEVICE_INCOMPATIBLE,
+    OTHER
+}
+
 sealed interface ApkVerificationResult {
     data class Valid(
         val apkFile: File,
@@ -35,7 +44,10 @@ sealed interface ApkVerificationResult {
         val sha256Hex: String
     ) : ApkVerificationResult
 
-    data class Invalid(val reason: String) : ApkVerificationResult
+    data class Invalid(
+        val reason: String,
+        val failureKind: ApkVerificationFailureKind = ApkVerificationFailureKind.OTHER
+    ) : ApkVerificationResult
 }
 
 /**
@@ -58,34 +70,61 @@ class ApkSecurityVerifier(
     private val deviceSdkInt: Int = Build.VERSION.SDK_INT,
     private val deviceAbis: Array<String> = Build.SUPPORTED_ABIS ?: arrayOf("arm64-v8a")
 ) {
+    fun getInstalledSigningCertSha256Set(): Set<String> = inspector.getInstalledSigningCertSha256Set()
+
+    /**
+     * Checks whether a release's published X.509 signing certificate SHA-256 fingerprint (from
+     * `update.json`, strictly distinct from the APK file SHA-256 checksum) is compatible with the
+     * currently installed RetroGrade APK before downloading the binary.
+     */
+    fun isRemoteSigningCertCompatibleWithInstalled(remoteSigningCertSha256: String?): Boolean {
+        val normalizedRemote = VersionComparator.normalizeSha256(
+            remoteSigningCertSha256?.replace(":", "")?.replace(" ", "")
+        ) ?: return true
+        val installedCerts = inspector.getInstalledSigningCertSha256Set()
+        if (installedCerts.isEmpty()) return true
+        return normalizedRemote in installedCerts
+    }
+
     suspend fun verifyDownloadedApk(
         apkFile: File,
         installedVersion: InstalledAppVersion,
         expectedFileSizeBytes: Long?,
         expectedSha256Hex: String?,
-        precomputedSha256Hex: String? = null
+        precomputedSha256Hex: String? = null,
+        expectedSigningCertSha256: String? = null
     ): ApkVerificationResult = withContext(Dispatchers.Default) {
         // 1. Confined file existence & ZIP header integrity
         val updatesDir = File(context.cacheDir, ApkDownloader.UPDATES_DIR_NAME).canonicalPath
         val apkCanonical = runCatching { apkFile.canonicalPath }.getOrNull()
         if (apkCanonical == null || !apkCanonical.startsWith(updatesDir + File.separator)) {
-            return@withContext ApkVerificationResult.Invalid("Downloaded update path is invalid.")
+            return@withContext ApkVerificationResult.Invalid(
+                reason = "Downloaded update path is invalid.",
+                failureKind = ApkVerificationFailureKind.INTEGRITY_OR_CORRUPT
+            )
         }
         if (!apkFile.exists() || !apkFile.isFile || apkFile.length() < 64L) {
-            return@withContext ApkVerificationResult.Invalid("Downloaded APK file is missing or corrupted.")
+            return@withContext ApkVerificationResult.Invalid(
+                reason = "Downloaded APK file is missing or corrupted.",
+                failureKind = ApkVerificationFailureKind.INTEGRITY_OR_CORRUPT
+            )
         }
         if (!hasValidZipMagicHeader(apkFile)) {
-            return@withContext ApkVerificationResult.Invalid("Downloaded file is not a valid Android APK package.")
+            return@withContext ApkVerificationResult.Invalid(
+                reason = "Downloaded file is not a valid Android APK package.",
+                failureKind = ApkVerificationFailureKind.INTEGRITY_OR_CORRUPT
+            )
         }
 
         // 2. Expected size check
         if (expectedFileSizeBytes != null && expectedFileSizeBytes > 0L && apkFile.length() != expectedFileSizeBytes) {
             return@withContext ApkVerificationResult.Invalid(
-                "Downloaded APK size (${apkFile.length()} bytes) does not match expected size ($expectedFileSizeBytes bytes)."
+                reason = "Downloaded APK size (${apkFile.length()} bytes) does not match expected size ($expectedFileSizeBytes bytes).",
+                failureKind = ApkVerificationFailureKind.INTEGRITY_OR_CORRUPT
             )
         }
 
-        // 3. SHA-256 checksum verification
+        // 3. APK file SHA-256 checksum verification (strictly separate from X.509 signing certificate SHA-256)
         val actualSha = precomputedSha256Hex?.lowercase(Locale.US) ?: computeFileSha256(apkFile)
         val normalizedExpectedSha = VersionComparator.normalizeSha256(expectedSha256Hex)
         if (normalizedExpectedSha != null) {
@@ -95,7 +134,8 @@ class ApkSecurityVerifier(
             )
             if (!matches) {
                 return@withContext ApkVerificationResult.Invalid(
-                    "APK integrity verification failed: SHA-256 checksum mismatch."
+                    reason = "APK integrity verification failed: SHA-256 checksum mismatch.",
+                    failureKind = ApkVerificationFailureKind.INTEGRITY_OR_CORRUPT
                 )
             }
         }
@@ -103,24 +143,28 @@ class ApkSecurityVerifier(
         // 4. PackageArchiveInfo metadata, versionCode, minSdk, ABI & signing certificate checks
         val archiveInfo = inspector.inspectArchive(apkFile)
             ?: return@withContext ApkVerificationResult.Invalid(
-                "Could not read Android package metadata from the downloaded APK."
+                reason = "Could not read Android package metadata from the downloaded APK.",
+                failureKind = ApkVerificationFailureKind.INTEGRITY_OR_CORRUPT
             )
 
         if (archiveInfo.packageName != installedVersion.applicationId) {
             return@withContext ApkVerificationResult.Invalid(
-                "Incompatible application ID (${archiveInfo.packageName}). Expected ${installedVersion.applicationId}."
+                reason = "Incompatible application ID (${archiveInfo.packageName}). Expected ${installedVersion.applicationId}.",
+                failureKind = ApkVerificationFailureKind.PACKAGE_MISMATCH
             )
         }
 
         if (archiveInfo.versionCode <= installedVersion.versionCode) {
             return@withContext ApkVerificationResult.Invalid(
-                "Update blocked: APK versionCode (${archiveInfo.versionCode}) is not newer than installed (${installedVersion.versionCode})."
+                reason = "Update blocked: APK versionCode (${archiveInfo.versionCode}) is not newer than installed (${installedVersion.versionCode}).",
+                failureKind = ApkVerificationFailureKind.VERSION_OR_DOWNGRADE
             )
         }
 
         if (archiveInfo.minSdkVersion > deviceSdkInt) {
             return@withContext ApkVerificationResult.Invalid(
-                "This update requires Android API ${archiveInfo.minSdkVersion}, which is newer than this device (API $deviceSdkInt)."
+                reason = "This update requires Android API ${archiveInfo.minSdkVersion}, which is newer than this device (API $deviceSdkInt).",
+                failureKind = ApkVerificationFailureKind.DEVICE_INCOMPATIBLE
             )
         }
 
@@ -130,14 +174,26 @@ class ApkSecurityVerifier(
             }
             if (!compatibleAbi) {
                 return@withContext ApkVerificationResult.Invalid(
-                    "Downloaded APK architecture (${archiveInfo.nativeAbis.joinToString()}) is not compatible with this device."
+                    reason = "Downloaded APK architecture (${archiveInfo.nativeAbis.joinToString()}) is not compatible with this device.",
+                    failureKind = ApkVerificationFailureKind.DEVICE_INCOMPATIBLE
                 )
             }
         }
 
         if (archiveInfo.signingCertSha256Set.isEmpty()) {
             return@withContext ApkVerificationResult.Invalid(
-                "Update rejected: downloaded APK is unsigned or has an unreadable signing certificate."
+                reason = "Update rejected: downloaded APK is unsigned or has an unreadable signing certificate.",
+                failureKind = ApkVerificationFailureKind.SIGNING_MISMATCH
+            )
+        }
+
+        val normalizedExpectedCert = VersionComparator.normalizeSha256(
+            expectedSigningCertSha256?.replace(":", "")?.replace(" ", "")
+        )
+        if (normalizedExpectedCert != null && normalizedExpectedCert !in archiveInfo.signingCertSha256Set) {
+            return@withContext ApkVerificationResult.Invalid(
+                reason = "Update rejected: downloaded APK signing certificate does not match the release metadata fingerprint.",
+                failureKind = ApkVerificationFailureKind.SIGNING_MISMATCH
             )
         }
 
@@ -146,7 +202,8 @@ class ApkSecurityVerifier(
             val sharedCert = installedCerts.intersect(archiveInfo.signingCertSha256Set)
             if (sharedCert.isEmpty()) {
                 return@withContext ApkVerificationResult.Invalid(
-                    "Update rejected: APK signing certificate does not match the installed RetroGrade app."
+                    reason = "Update rejected: APK signing certificate does not match the installed RetroGrade app.",
+                    failureKind = ApkVerificationFailureKind.SIGNING_MISMATCH
                 )
             }
         }

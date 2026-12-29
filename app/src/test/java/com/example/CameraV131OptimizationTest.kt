@@ -587,36 +587,38 @@ class CameraV131OptimizationTest {
     }
 
     @Test
-    fun v131ReleaseVersionAndUpdateMetadataAreCompatibleWithV130InAppUpdater() {
-        assertEquals("1.3.1", BuildConfig.VERSION_NAME)
-        assertEquals(5, BuildConfig.VERSION_CODE)
+    fun v132ReleaseVersionAndUpdateMetadataAreCompatibleWithInAppUpdater() {
+        assertEquals("1.3.2", BuildConfig.VERSION_NAME)
+        assertEquals(6, BuildConfig.VERSION_CODE)
         assertEquals("com.aistudio.snapora.vxkrmp", BuildConfig.APPLICATION_ID)
         assertEquals(UpdateConstants.EXPECTED_APPLICATION_ID, BuildConfig.APPLICATION_ID)
 
-        // Simulated v1.3.1 update.json published on GitHub Releases
+        // Simulated v1.3.2 update.json published on GitHub Releases
         val remoteJson = """
             {
-              "versionName": "1.3.1",
-              "versionCode": 5,
+              "versionName": "1.3.2",
+              "versionCode": 6,
               "applicationId": "com.aistudio.snapora.vxkrmp",
               "minSdk": 26,
               "apkFileName": "RetroGrade.apk",
               "apkSizeBytes": 18500000,
               "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+              "signingCertSha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
               "publishedAt": "2026-12-29T00:00:00Z"
             }
         """.trimIndent()
         val parsed = UpdateMetadata.fromJsonObject(JSONObject(remoteJson))
         assertNotNull(parsed)
-        assertEquals("1.3.1", parsed!!.versionName)
-        assertEquals(5L, parsed.versionCode)
+        assertEquals("1.3.2", parsed!!.versionName)
+        assertEquals(6L, parsed.versionCode)
         assertEquals("com.aistudio.snapora.vxkrmp", parsed.applicationId)
+        assertEquals("bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", parsed.signingCertSha256)
 
-        // Existing v1.3.0 (versionCode 4) users detect v1.3.1 (versionCode 5) as newer
+        // Existing v1.3.1 (versionCode 5) users detect v1.3.2 (versionCode 6) as newer
         assertTrue(
             VersionComparator.isUpdateAvailable(
-                installedVersionName = "1.3.0",
-                installedVersionCode = 4L,
+                installedVersionName = "1.3.1",
+                installedVersionCode = 5L,
                 remoteVersionName = parsed.versionName,
                 remoteVersionCode = parsed.versionCode,
                 isDraft = false,

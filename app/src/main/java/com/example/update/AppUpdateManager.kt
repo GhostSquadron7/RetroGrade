@@ -77,6 +77,7 @@ class AppUpdateManager(
         val lastChecked = settings?.lastUpdateCheckTimestampMs ?: 0L
         val autoCheck = settings?.autoCheckUpdatesEnabled ?: false
         val previousObservedCode = settings?.lastObservedVersionCode ?: 0L
+        var incompatibleKey = settings?.incompatibleReleaseKey.orEmpty()
 
         var upgradedBanner: String? = _uiState.value.verifiedJustUpdatedBanner
         if (previousObservedCode in 1L until installed.versionCode) {
@@ -84,12 +85,29 @@ class AppUpdateManager(
             downloader.cleanupObsoleteApks()
             upgradedBanner = "Updated to RetroGrade v${installed.versionName}"
             settingsRepository.setLastObservedVersionCode(installed.versionCode)
+            if (incompatibleKey.isNotBlank()) {
+                incompatibleKey = ""
+                settingsRepository.setIncompatibleReleaseKey(null)
+            }
         } else if (previousObservedCode == 0L) {
             settingsRepository.setLastObservedVersionCode(installed.versionCode)
         }
 
         val initialStatus = if (cachedRelease != null && isNewerThanInstalled(installed, cachedRelease)) {
-            UpdateStatus.UpdateAvailable(cachedRelease)
+            val cachedKey = releaseCompatibilityKey(cachedRelease)
+            val preCheckMismatch = !verifier.isRemoteSigningCertCompatibleWithInstalled(
+                cachedRelease.metadata?.signingCertSha256
+            )
+            if (preCheckMismatch || incompatibleKey == cachedKey) {
+                UpdateStatus.Error(
+                    message = buildSigningMismatchMessage(cachedRelease),
+                    canRetryDownload = false,
+                    isSigningMismatch = true,
+                    release = cachedRelease
+                )
+            } else {
+                UpdateStatus.UpdateAvailable(cachedRelease)
+            }
         } else if (cachedRelease != null && lastChecked > 0L) {
             UpdateStatus.UpToDate(cachedRelease)
         } else {
@@ -237,7 +255,7 @@ class AppUpdateManager(
         }
     }
 
-    private fun applyResolvedRelease(
+    private suspend fun applyResolvedRelease(
         installed: InstalledAppVersion,
         release: GitHubReleaseInfo,
         checkedAtMs: Long
@@ -247,19 +265,42 @@ class AppUpdateManager(
         val metadataAppId = release.metadata?.applicationId?.takeIf { it.isNotBlank() }
         val hasMatchingAppId = metadataAppId == null || metadataAppId == installed.applicationId
         val hasCompatibleApk = release.apkAsset != null
+        val releaseKey = releaseCompatibilityKey(release)
+        val previouslyRejectedMismatch =
+            settingsRepository.settingsFlow.firstOrNull()?.incompatibleReleaseKey == releaseKey
+        val metadataSigningCompatible = verifier.isRemoteSigningCertCompatibleWithInstalled(
+            release.metadata?.signingCertSha256
+        )
 
         val nextStatus = when {
             newer && !hasMatchingAppId -> UpdateStatus.Error(
                 message = "Update blocked: release metadata targets package $metadataAppId instead of this app.",
+                canRetryDownload = false,
                 release = release
             )
-            newer && hasCompatibleMinSdk && hasCompatibleApk -> UpdateStatus.UpdateAvailable(release)
+            newer && (!metadataSigningCompatible || previouslyRejectedMismatch) -> {
+                settingsRepository.setIncompatibleReleaseKey(releaseKey)
+                UpdateStatus.Error(
+                    message = buildSigningMismatchMessage(release),
+                    canRetryDownload = false,
+                    isSigningMismatch = true,
+                    release = release
+                )
+            }
+            newer && hasCompatibleMinSdk && hasCompatibleApk -> {
+                if (previouslyRejectedMismatch) {
+                    settingsRepository.setIncompatibleReleaseKey(null)
+                }
+                UpdateStatus.UpdateAvailable(release)
+            }
             newer && !hasCompatibleMinSdk -> UpdateStatus.Error(
                 message = "RetroGrade v${release.versionName} requires Android API ${release.minSdk}, which is newer than this device.",
+                canRetryDownload = false,
                 release = release
             )
             newer && !hasCompatibleApk -> UpdateStatus.Error(
                 message = "RetroGrade v${release.versionName} was found on GitHub, but no compatible signed APK asset is attached yet.",
+                canRetryDownload = false,
                 release = release
             )
             else -> UpdateStatus.UpToDate(release)
@@ -274,6 +315,12 @@ class AppUpdateManager(
             )
         }
     }
+
+    private fun releaseCompatibilityKey(release: GitHubReleaseInfo): String =
+        "${release.tagName}:${release.versionCode ?: 0L}:${release.metadata?.signingCertSha256.orEmpty()}"
+
+    private fun buildSigningMismatchMessage(release: GitHubReleaseInfo): String =
+        "Update rejected: RetroGrade v${release.versionName} uses a different signing certificate than this installed build and cannot be installed in place."
 
     private fun isNewerThanInstalled(
         installed: InstalledAppVersion,
@@ -321,6 +368,24 @@ class AppUpdateManager(
             return
         }
 
+        // Pre-download signing certificate check when update.json publishes signingCertSha256
+        if (!verifier.isRemoteSigningCertCompatibleWithInstalled(targetRelease.metadata?.signingCertSha256)) {
+            scope.launch {
+                settingsRepository.setIncompatibleReleaseKey(releaseCompatibilityKey(targetRelease))
+            }
+            _uiState.update {
+                it.copy(
+                    status = UpdateStatus.Error(
+                        message = buildSigningMismatchMessage(targetRelease),
+                        canRetryDownload = false,
+                        isSigningMismatch = true,
+                        release = targetRelease
+                    )
+                )
+            }
+            return
+        }
+
         downloadJob = scope.launch {
             val installed = installedVersionProvider()
             _uiState.update {
@@ -358,11 +423,13 @@ class AppUpdateManager(
                     installedVersion = installed,
                     expectedFileSizeBytes = asset.sizeBytes.takeIf { it > 0L },
                     expectedSha256Hex = targetRelease.resolvedSha256,
-                    precomputedSha256Hex = downloadResult.sha256Hex
+                    precomputedSha256Hex = downloadResult.sha256Hex,
+                    expectedSigningCertSha256 = targetRelease.metadata?.signingCertSha256
                 )
 
                 when (verification) {
                     is ApkVerificationResult.Valid -> {
+                        settingsRepository.setIncompatibleReleaseKey(null)
                         if (!installer.canRequestPackageInstalls()) {
                             _uiState.update {
                                 it.copy(
@@ -387,11 +454,21 @@ class AppUpdateManager(
                     is ApkVerificationResult.Invalid -> {
                         // Immediately delete rejected/corrupted/mismatched APK
                         runCatching { downloadResult.file.delete() }
+                        val isSigningMismatch =
+                            verification.failureKind == ApkVerificationFailureKind.SIGNING_MISMATCH
+                        if (isSigningMismatch) {
+                            settingsRepository.setIncompatibleReleaseKey(
+                                releaseCompatibilityKey(targetRelease)
+                            )
+                        }
+                        val allowRetry = verification.failureKind == ApkVerificationFailureKind.INTEGRITY_OR_CORRUPT ||
+                            verification.failureKind == ApkVerificationFailureKind.OTHER
                         _uiState.update {
                             it.copy(
                                 status = UpdateStatus.Error(
                                     message = verification.reason,
-                                    canRetryDownload = true,
+                                    canRetryDownload = allowRetry,
+                                    isSigningMismatch = isSigningMismatch,
                                     release = targetRelease
                                 )
                             )

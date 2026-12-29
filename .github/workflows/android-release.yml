@@ -7,16 +7,16 @@ on:
   workflow_dispatch:
     inputs:
       release_tag:
-        description: 'Version tag to publish (e.g. v1.3.1)'
+        description: 'Version tag to publish (e.g. v1.3.2)'
         required: true
-        default: 'v1.3.1'
+        default: 'v1.3.2'
 
 permissions:
   contents: write
 
 jobs:
   release:
-    name: Build & Publish RetroGrade.apk Release
+    name: Build, Sign, Verify & Publish RetroGrade.apk Release
     runs-on: ubuntu-latest
 
     steps:
@@ -31,7 +31,9 @@ jobs:
           else
             TAG="${GITHUB_REF_NAME}"
           fi
-          if [ "$TAG" = "v1.3.1" ]; then
+          if [ "$TAG" = "v1.3.2" ]; then
+            TITLE="RetroGrade v1.3.2 – Permanent Release Signing & Seamless Updates"
+          elif [ "$TAG" = "v1.3.1" ]; then
             TITLE="RetroGrade v1.3.1 – Seamless Camera & Autofocus Optimization"
           elif [ "$TAG" = "v1.3.0" ]; then
             TITLE="RetroGrade v1.3.0 – Creative Frames, Signature & In-App Updates"
@@ -40,7 +42,33 @@ jobs:
           fi
           echo "tag=$TAG" >> "$GITHUB_OUTPUT"
           echo "title=$TITLE" >> "$GITHUB_OUTPUT"
-          echo "Publishing RetroGrade release for tag: $TAG ($TITLE)"
+          echo "Preparing RetroGrade stable release for tag: $TAG ($TITLE)"
+
+      - name: Enforce mandatory permanent release signing credentials
+        env:
+          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+          STORE_PASSWORD: ${{ secrets.STORE_PASSWORD }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          MISSING=0
+          if [ -z "$KEYSTORE_BASE64" ]; then
+            echo "::error::Missing required GitHub Actions secret: KEYSTORE_BASE64"
+            MISSING=1
+          fi
+          if [ -z "$STORE_PASSWORD" ]; then
+            echo "::error::Missing required GitHub Actions secret: STORE_PASSWORD"
+            MISSING=1
+          fi
+          if [ -z "$KEY_PASSWORD" ]; then
+            echo "::error::Missing required GitHub Actions secret: KEY_PASSWORD"
+            MISSING=1
+          fi
+          if [ "$MISSING" -ne 0 ]; then
+            echo "::error::Official RetroGrade releases require permanent release signing credentials (retrograde-release.jks, alias 'retrograde') and will NEVER fall back to debug-signed APKs."
+            exit 1
+          fi
+          echo "All required release signing secrets are present."
 
       - name: Set up JDK 21
         uses: actions/setup-java@v4
@@ -48,160 +76,115 @@ jobs:
           distribution: temurin
           java-version: '21'
 
-      - name: Set up Android SDK
+      - name: Set up Android SDK (Platform 36 & Build-Tools 36.0.0)
         uses: android-actions/setup-android@v4
         with:
-          packages: 'platform-tools platforms;android-36'
+          packages: 'platform-tools platforms;android-36 build-tools;36.0.0'
 
       - name: Set up Gradle cache
         uses: gradle/actions/setup-gradle@v4
 
-      - name: Ensure gradlew is executable
-        run: chmod +x gradlew
+      - name: Ensure gradlew and verification script are executable
+        run: chmod +x gradlew .github/scripts/verify-release-apk.sh
 
-      - name: Generate ephemeral Android debug keystore for CI
+      - name: Run Android Lint & Unit Tests (no debug keystore required)
         run: |
-          if [ ! -f debug.keystore ]; then
-            keytool -genkeypair -v \
-              -keystore debug.keystore \
-              -alias androiddebugkey \
-              -keyalg RSA \
-              -keysize 2048 \
-              -validity 10000 \
-              -storepass android \
-              -keypass android \
-              -dname "CN=Android Debug,O=Android,C=US"
-          fi
+          set -euo pipefail
+          ./gradlew :app:lintDebug :app:lintVitalRelease :app:testDebugUnitTest --stacktrace --console=plain
 
-      - name: Run Android Lint & Unit Tests before releasing
-        run: ./gradlew :app:lintDebug :app:testDebugUnitTest --stacktrace --console=plain
-
-      - name: Build RetroGrade APK (Signed Production if secrets set, else Testing Debug APK)
-        id: build_apk
+      - name: Build Permanently Signed Release APK & AAB (retrograde-release.jks / alias retrograde)
+        id: build_release
         env:
           KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
           STORE_PASSWORD: ${{ secrets.STORE_PASSWORD }}
           KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+          KEY_ALIAS: retrograde
         run: |
           set -euo pipefail
           mkdir -p dist
 
-          if [ -n "$KEYSTORE_BASE64" ] && [ -n "$STORE_PASSWORD" ] && [ -n "$KEY_PASSWORD" ]; then
-            echo "Production signing secrets detected — building signed production APK and AAB."
-            echo "$KEYSTORE_BASE64" | base64 --decode > my-upload-key.jks
-            trap 'rm -f my-upload-key.jks' EXIT
-            KEYSTORE_PATH="$PWD/my-upload-key.jks" ./gradlew :app:assembleRelease :app:bundleRelease --stacktrace --console=plain
-            cp app/build/outputs/apk/release/app-release.apk dist/RetroGrade.apk
-            cp app/build/outputs/bundle/release/app-release.aab dist/RetroGrade.aab
-            echo "build_type=production" >> "$GITHUB_OUTPUT"
-            echo "has_aab=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "No production signing secrets found — building debug-signed testing APK."
-            ./gradlew :app:assembleDebug --stacktrace --console=plain
-            cp app/build/outputs/apk/debug/app-debug.apk dist/RetroGrade.apk
-            echo "build_type=testing" >> "$GITHUB_OUTPUT"
-            echo "has_aab=false" >> "$GITHUB_OUTPUT"
-          fi
+          TMP_KEYSTORE="${RUNNER_TEMP:-/tmp}/retrograde-release.jks"
+          trap 'rm -f "$TMP_KEYSTORE"' EXIT
+          umask 077
 
-      - name: Verify RetroGrade.apk, generate SHA-256 checksum & update.json metadata
-        id: verify_apk
-        run: |
-          set -euo pipefail
-          if [ ! -s dist/RetroGrade.apk ]; then
-            echo "::error::dist/RetroGrade.apk is missing or empty — aborting GitHub Release."
+          printf '%s' "$KEYSTORE_BASE64" | tr -d '[:space:]' | base64 --decode > "$TMP_KEYSTORE"
+          chmod 600 "$TMP_KEYSTORE"
+
+          if [ ! -s "$TMP_KEYSTORE" ]; then
+            echo "::error::Decoded retrograde-release.jks is empty. Verify KEYSTORE_BASE64."
             exit 1
           fi
 
-          SHA256=$(sha256sum dist/RetroGrade.apk | awk '{print $1}')
-          SIZE_BYTES=$(stat -c%s dist/RetroGrade.apk)
-          SIZE_HR=$(du -h dist/RetroGrade.apk | awk '{print $1}')
-          PUBLISHED_AT=$(date -u +"%Y-%m-%dT%H:%M:%SZ")
-
-          printf '%s  RetroGrade.apk\n' "$SHA256" > dist/RetroGrade.apk.sha256
-
-          python3 - "$SHA256" "$SIZE_BYTES" "$PUBLISHED_AT" <<'PYEOF'
-          import json, re, sys
-
-          sha256, size_bytes, published_at = sys.argv[1], int(sys.argv[2]), sys.argv[3]
-          with open("app/build.gradle.kts", "r", encoding="utf-8") as f:
-              gradle_text = f.read()
-
-          def extract(pattern, label):
-              m = re.search(pattern, gradle_text)
-              if not m:
-                  raise SystemExit(f"Failed to parse {label} from app/build.gradle.kts")
-              return m.group(1)
-
-          application_id = extract(r'applicationId\s*=\s*"([^"]+)"', "applicationId")
-          version_code = int(extract(r'versionCode\s*=\s*(\d+)', "versionCode"))
-          version_name = extract(r'versionName\s*=\s*"([^"]+)"', "versionName")
-          min_sdk = int(extract(r'minSdk\s*=\s*(\d+)', "minSdk"))
-
-          metadata = {
-              "versionName": version_name,
-              "versionCode": version_code,
-              "applicationId": application_id,
-              "minSdk": min_sdk,
-              "apkFileName": "RetroGrade.apk",
-              "apkSizeBytes": size_bytes,
-              "sha256": sha256,
-              "publishedAt": published_at,
+          # Validate keystore integrity, password, alias 'retrograde', and non-debug certificate
+          CERT_INFO="$(keytool -list -v -keystore "$TMP_KEYSTORE" -storepass:env STORE_PASSWORD -alias retrograde 2>&1)" || {
+            echo "::error::Failed to access alias 'retrograde' in retrograde-release.jks. Verify KEYSTORE_BASE64, STORE_PASSWORD, and key alias 'retrograde'."
+            exit 1
           }
-          with open("dist/update.json", "w", encoding="utf-8") as out:
-              json.dump(metadata, out, indent=2)
-              out.write("\n")
+          if printf '%s' "$CERT_INFO" | grep -qi 'CN=Android Debug'; then
+            echo "::error::Refusing to publish release: keystore contains an Android Debug certificate."
+            exit 1
+          fi
 
-          print("Generated dist/update.json:")
-          print(json.dumps(metadata, indent=2))
-          PYEOF
+          KEYSTORE_CERT_SHA256="$(printf '%s\n' "$CERT_INFO" | sed -n 's/^[[:space:]]*SHA256:[[:space:]]*//p' | head -n 1 | tr -d ':' | tr '[:upper:]' '[:lower:]')"
+          if ! printf '%s' "$KEYSTORE_CERT_SHA256" | grep -Eq '^[a-f0-9]{64}$'; then
+            echo "::error::Failed to extract SHA-256 certificate fingerprint from retrograde-release.jks alias 'retrograde'."
+            exit 1
+          fi
+          echo "keystore_cert_sha256=$KEYSTORE_CERT_SHA256" >> "$GITHUB_OUTPUT"
 
-          echo "sha256=$SHA256" >> "$GITHUB_OUTPUT"
-          echo "size=$SIZE_HR" >> "$GITHUB_OUTPUT"
-          echo "size_bytes=$SIZE_BYTES" >> "$GITHUB_OUTPUT"
-          echo "Verified dist/RetroGrade.apk ($SIZE_HR / $SIZE_BYTES bytes) — SHA-256: $SHA256"
+          KEYSTORE_PATH="$TMP_KEYSTORE" ./gradlew :app:assembleRelease :app:bundleRelease --stacktrace --console=plain
 
-      - name: Generate release notes with installation instructions
+          cp app/build/outputs/apk/release/app-release.apk dist/RetroGrade.apk
+          cp app/build/outputs/bundle/release/app-release.aab dist/RetroGrade.aab
+
+      - name: Verify Signed Release APK (apksigner, Certificate Identity, Manifest & update.json)
+        id: verify_apk
+        env:
+          EXPECTED_RELEASE_TAG: ${{ steps.meta.outputs.tag }}
+          KEYSTORE_CERT_SHA256: ${{ steps.build_release.outputs.keystore_cert_sha256 }}
+          EXPECTED_SIGNING_CERT_SHA256: ${{ secrets.EXPECTED_SIGNING_CERT_SHA256 || vars.EXPECTED_SIGNING_CERT_SHA256 }}
+        run: |
+          set -euo pipefail
+          .github/scripts/verify-release-apk.sh dist/RetroGrade.apk dist
+
+      - name: Generate release notes with verification hashes and migration guidance
         run: |
           TAG="${{ steps.meta.outputs.tag }}"
-          BUILD_TYPE="${{ steps.build_apk.outputs.build_type }}"
           SHA256="${{ steps.verify_apk.outputs.sha256 }}"
+          CERT_SHA256="${{ steps.verify_apk.outputs.signing_cert_sha256 }}"
           SIZE_HR="${{ steps.verify_apk.outputs.size }}"
           DIRECT_URL="https://github.com/${{ github.repository }}/releases/latest/download/RetroGrade.apk"
-
-          if [ "$BUILD_TYPE" = "production" ]; then
-            BADGE="**Build Type:** Signed Production Release"
-            WARNING_NOTE=""
-          else
-            BADGE="**Build Type:** Testing Build (Debug-Signed) — Early testing version, not a Play Store production release"
-            WARNING_NOTE="> **Note:** This is an early **testing build** signed with an automated debug key. When upgrading later to a production-signed release, Android may ask you to uninstall the testing build first."
-          fi
 
           cat <<EOF > dist/RELEASE_NOTES.md
           # ${{ steps.meta.outputs.title }}
 
           **Authentic analog, Polaroid, Kodak, and Instax photography.**
 
-          ${BADGE}
-          ${WARNING_NOTE}
+          **Build Type:** Permanently Signed Stable Production Release
 
           ## What's New in ${TAG}
-          - **Seamless Physical & Logical Lens Switching:** Eliminates redundant camera device/session teardowns during logical multi-camera zoom transitions, reuses open logical CameraDevice instances across physical-stream switches, holds the last rendered preview frame with atomic color-normalization staging to avoid black flashes, and prevents lens oscillation with adaptive focal-gap hysteresis and short switch cooldowns.
-          - **Smooth Hardware Zoom & Coalesced Controls:** Coalesces rapid pinch/slider zoom updates onto the Camera2 handler thread and applies smooth logarithmic ease-out zoom glides for quick-access stops (`0.5× | 1× | 2× | 3× | 6× | 8×`, capped at `10×`) while snapping instantaneously on shutter press.
-          - **Intelligent Autofocus & Accurate Tap-to-Focus:** Uses orientation-, mirror-, aspect-crop-, and zoom-crop-aware sensor coordinate mapping, cancels stale AF triggers, tracks true Camera2/CameraX AF lock states (`FOCUSING`, `LOCKED_SUCCESS`, `LOCKED_FAILED`), resumes continuous picture autofocus automatically, improves close-up/macro lens selection in Smart Hybrid mode, and applies a bounded 450 ms shutter AF readiness wait for non-flash captures.
-          - **Exposure, OIS Stabilization & Centralized Camera State:** Preserves AE/AF regions cleanly during tap-to-focus, keeps OIS active while disabling EIS video-stabilization interference on still streams, and introduces a centralized `CameraEngineState` lifecycle model with full runnable/timer cleanup across switches, backgrounding, and error recovery.
-          - **Full v1.3.0 Feature Set Preserved:** Includes all 8 layered Poster Frames, automatic RetroGrade Signature watermark, native GitHub in-app updates with SHA-256 & signing verification, and physical Volume Button Shutter & Zoom.
+          - **Permanent Release Signing Identity:** Official RetroGrade GitHub Releases are now built strictly with \`assembleRelease\` using our permanent release keystore (\`retrograde-release.jks\`, alias \`retrograde\`) and verified with Android \`apksigner\` and \`aapt2\` before publication — permanently preventing signing certificate mismatches on future in-app updates.
+          - **Smarter In-App Update Verification & Migration Guidance:** \`update.json\` now publishes the verified signing certificate SHA-256 fingerprint separately from the APK file SHA-256 checksum. If an older debug-signed testing build encounters a different signing key, RetroGrade detects it cleanly, stops repeatedly offering an incompatible download, and shows photo-safe migration guidance without ever weakening signature verification.
+          - **All v1.3.1 & v1.3.0 Features Preserved:** Seamless camera lens switching, intelligent autofocus, OIS/AE stabilization, 8 layered Poster Frames, automatic RetroGrade Signature watermark, tick-only Save button, physical Volume Button Shutter & Zoom, and the \`0.5× | 1× | 2× | 3× | 6× | 8×\` zoom selector (10× max).
 
-          ## Direct Download
+          > **One-Time Migration Note (For Earlier Debug-Signed Testing Builds — v1.3.0 / v1.3.1):**
+          > Earlier testing builds (\`v1.3.0\` and \`v1.3.1\`) were signed with ephemeral CI debug keys. To migrate to this permanently signed release:
+          > 1. **Export/save any photos** you want to keep from RetroGrade's Print Box into device storage (\`Pictures/RetroGrade\`) first — exported gallery photos are preserved outside app-private storage.
+          > 2. Uninstall the earlier debug-signed testing build manually (note: uninstalling removes app-private Print Box edits and preferences).
+          > 3. Install this permanently signed **RetroGrade.apk**. All future releases from \`v1.3.2\` onward share this same permanent signing key and update seamlessly in place via **Settings → Check for Updates**.
+
+          ## Direct Download & Cryptographic Verification
           - **Android APK:** [Download RetroGrade.apk](${DIRECT_URL})
           - **APK Size:** ${SIZE_HR}
-          - **SHA-256:** \`${SHA256}\`
+          - **APK File SHA-256:** \`${SHA256}\`
+          - **Signing Certificate SHA-256:** \`${CERT_SHA256}\`
           - **Application ID:** \`com.aistudio.snapora.vxkrmp\`
           - **Minimum Android Version:** Android 8.0 (API 26)
           - **In-App Update Metadata:** \`update.json\` & \`RetroGrade.apk.sha256\` attached
 
           ## How to Install or Update on Android
-          1. **Already installed RetroGrade?** Open **Settings → Check for Updates** inside the app to download, verify, and install this update in place without losing your photos or presets.
-          2. **First-time installation:** Download **RetroGrade.apk** above, tap it from notifications or Files, allow installation from your browser/Files app if prompted, and tap **Install**.
+          1. **Already on a permanently signed release (\`v1.3.2+\`):** Open **Settings → Check for Updates** inside RetroGrade to download, verify, and install updates in place without losing photos or settings.
+          2. **First-time installation or one-time migration from a testing build:** Download **RetroGrade.apk** above, tap it from notifications or Files, allow installation from your browser/Files app if prompted, and tap **Install**.
 
           ## Privacy
           RetroGrade processes all camera photos, presets, frames, and edits **100% locally on your device**. No accounts, no subscriptions, no ads, and no cloud photo uploads — internet access is used strictly on demand when checking or downloading verified GitHub releases.
@@ -218,7 +201,7 @@ jobs:
           if-no-files-found: error
           retention-days: 30
 
-      - name: Publish normal GitHub Release with RetroGrade.apk and update metadata
+      - name: Publish Stable GitHub Release with Verified Release APK and Update Metadata
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ steps.meta.outputs.tag }}

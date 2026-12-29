@@ -161,4 +161,7 @@
     <string name="updates_status_downloading">Downloading verified release APK…</string>
     <string name="updates_status_permission_needed">Permission required to install GitHub update</string>
     <string name="updates_status_ready_to_install">Update verified and ready to install</string>
+    <string name="updates_signing_mismatch_title">One-Time Reinstall Needed</string>
+    <string name="updates_signing_mismatch_guidance">Your installed build and this GitHub release use different signing certificates, so Android blocks an in-place update. Before uninstalling manually, export any photos you want to keep from Print Box to Pictures/RetroGrade (uninstalling removes app-private edits and settings). After installing the permanently signed release, future updates will install in place.</string>
+    <string name="updates_open_github_release_button">Open Release on GitHub</string>
 </resources>

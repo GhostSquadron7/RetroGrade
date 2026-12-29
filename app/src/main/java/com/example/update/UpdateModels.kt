@@ -85,6 +85,7 @@ data class UpdateMetadata(
     val apkFileName: String?,
     val apkSizeBytes: Long?,
     val sha256: String?,
+    val signingCertSha256: String? = null,
     val releaseNotes: String? = null,
     val publishedAtIso: String? = null
 ) {
@@ -96,11 +97,20 @@ data class UpdateMetadata(
         if (!apkFileName.isNullOrBlank()) put("apkFileName", apkFileName)
         if (apkSizeBytes != null) put("apkSizeBytes", apkSizeBytes)
         if (!sha256.isNullOrBlank()) put("sha256", sha256)
+        if (!signingCertSha256.isNullOrBlank()) put("signingCertSha256", signingCertSha256)
         if (!releaseNotes.isNullOrBlank()) put("releaseNotes", releaseNotes)
         if (!publishedAtIso.isNullOrBlank()) put("publishedAt", publishedAtIso)
     }
 
     companion object {
+        private fun normalizeHexSha256(raw: String): String? = raw
+            .trim()
+            .lowercase()
+            .removePrefix("sha256:")
+            .replace(":", "")
+            .replace(" ", "")
+            .takeIf { it.matches(Regex("^[a-f0-9]{64}$")) }
+
         fun fromJsonObject(obj: JSONObject?): UpdateMetadata? {
             if (obj == null) return null
             val versionName = obj.optString("versionName", "")
@@ -117,12 +127,13 @@ data class UpdateMetadata(
                 obj.has("fileSize") -> obj.optLong("fileSize", -1L).takeIf { it > 0L }
                 else -> null
             }
-            val sha = obj.optString("sha256", "")
-                .ifBlank { obj.optString("checksum", "") }
-                .trim()
-                .lowercase()
-                .removePrefix("sha256:")
-                .takeIf { it.matches(Regex("^[a-f0-9]{64}$")) }
+            val sha = normalizeHexSha256(
+                obj.optString("sha256", "").ifBlank { obj.optString("checksum", "") }
+            )
+            val signingCertSha = normalizeHexSha256(
+                obj.optString("signingCertSha256", "")
+                    .ifBlank { obj.optString("signingCertificateSha256", "") }
+            )
             return UpdateMetadata(
                 versionName = versionName.removePrefix("v").removePrefix("V"),
                 versionCode = versionCode,
@@ -134,6 +145,7 @@ data class UpdateMetadata(
                     .takeIf { it.isNotEmpty() },
                 apkSizeBytes = apkSize,
                 sha256 = sha,
+                signingCertSha256 = signingCertSha,
                 releaseNotes = obj.optString("releaseNotes", "").trim().takeIf { it.isNotEmpty() },
                 publishedAtIso = obj.optString("publishedAt", "").trim().takeIf { it.isNotEmpty() }
             )
@@ -262,6 +274,7 @@ sealed interface UpdateStatus {
         val message: String,
         val isOffline: Boolean = false,
         val canRetryDownload: Boolean = false,
+        val isSigningMismatch: Boolean = false,
         val release: GitHubReleaseInfo? = null
     ) : UpdateStatus
 }

@@ -60,7 +60,8 @@ data class UserSettings(
     val lastUpdateCheckTimestampMs: Long = 0L,
     val lastUpdateCheckEtag: String = "",
     val cachedReleaseJson: String = "",
-    val lastObservedVersionCode: Long = 0L
+    val lastObservedVersionCode: Long = 0L,
+    val incompatibleReleaseKey: String = ""
 )
 
 class SettingsRepository(private val context: Context) {
@@ -97,6 +98,7 @@ class SettingsRepository(private val context: Context) {
         val LAST_UPDATE_ETAG = stringPreferencesKey("last_update_check_etag")
         val CACHED_RELEASE_JSON = stringPreferencesKey("cached_github_release_json")
         val LAST_OBSERVED_VERSION_CODE = longPreferencesKey("last_observed_version_code")
+        val INCOMPATIBLE_RELEASE_KEY = stringPreferencesKey("incompatible_update_release_key")
     }
 
     val settingsFlow: Flow<UserSettings> = context.snaporaDataStore.data
@@ -156,7 +158,8 @@ class SettingsRepository(private val context: Context) {
                 lastUpdateCheckTimestampMs = prefs[Keys.LAST_UPDATE_CHECK_MS] ?: 0L,
                 lastUpdateCheckEtag = prefs[Keys.LAST_UPDATE_ETAG].orEmpty(),
                 cachedReleaseJson = prefs[Keys.CACHED_RELEASE_JSON].orEmpty(),
-                lastObservedVersionCode = prefs[Keys.LAST_OBSERVED_VERSION_CODE] ?: 0L
+                lastObservedVersionCode = prefs[Keys.LAST_OBSERVED_VERSION_CODE] ?: 0L,
+                incompatibleReleaseKey = prefs[Keys.INCOMPATIBLE_RELEASE_KEY].orEmpty()
             )
         }
 
@@ -373,5 +376,15 @@ class SettingsRepository(private val context: Context) {
 
     suspend fun setLastObservedVersionCode(versionCode: Long) {
         editPrefs { it[Keys.LAST_OBSERVED_VERSION_CODE] = versionCode }
+    }
+
+    suspend fun setIncompatibleReleaseKey(releaseKey: String?) {
+        editPrefs { prefs ->
+            if (releaseKey.isNullOrBlank()) {
+                prefs.remove(Keys.INCOMPATIBLE_RELEASE_KEY)
+            } else {
+                prefs[Keys.INCOMPATIBLE_RELEASE_KEY] = releaseKey
+            }
+        }
     }
 }

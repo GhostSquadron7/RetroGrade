@@ -1,0 +1,16 @@
+# RetroGrade Permanent Release Signing Certificate SHA-256 Fingerprint (PUBLIC ONLY)
+#
+# SECURITY:
+# - NEVER place private keys, keystores (.jks/.keystore/.p12), or passwords in this file.
+# - Store ONLY the public X.509 signing certificate SHA-256 fingerprint (64 hex chars,
+#   with or without colons) to optionally pin future releases against accidental key rotation.
+#
+# How to extract the public SHA-256 fingerprint from retrograde-release.jks (alias: retrograde):
+#   keytool -list -v -keystore retrograde-release.jks -alias retrograde | grep "SHA256:"
+#
+# Paste the 64-character SHA-256 hex digest below (uncommented) OR set it in GitHub repository
+# Settings -> Secrets and variables -> Actions -> Variables (or Secrets) as:
+#   EXPECTED_SIGNING_CERT_SHA256
+#
+# Example format (replace with your real permanent certificate SHA-256):
+# 0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef

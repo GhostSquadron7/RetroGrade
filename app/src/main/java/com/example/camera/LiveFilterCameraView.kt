@@ -74,18 +74,30 @@ class LiveFilterCameraView @JvmOverloads constructor(
     private var sensorNormR: Float = 1f
     private var sensorNormG: Float = 1f
     private var sensorNormB: Float = 1f
+    private var pendingSensorNormR: Float? = null
+    private var pendingSensorNormG: Float? = null
+    private var pendingSensorNormB: Float? = null
 
     private var agslShader: RuntimeShader? = null
     private var agslSupported: Boolean = false
     private val legacyPaint = Paint(Paint.FILTER_BITMAP_FLAG)
 
     private var isTransitionAnimating: Boolean = false
+    private var isAwaitingFirstFrameAfterSwitch: Boolean = false
     private var isPaused: Boolean = false
     private var lastGrainUpdateElapsedMs: Long = 0L
     private var grainSeed: Float = 0f
 
+    var onFirstFrameAfterTransition: (() -> Unit)? = null
+
     private val transitionStepRunnable = Runnable {
         stepGradingAnimation()
+    }
+
+    private val lensTransitionFallbackRunnable = Runnable {
+        if (isAwaitingFirstFrameAfterSwitch) {
+            completeLensTransitionOnFirstFrame()
+        }
     }
 
     val surfaceProvider: Preview.SurfaceProvider = Preview.SurfaceProvider { request ->
@@ -165,15 +177,53 @@ class LiveFilterCameraView @JvmOverloads constructor(
     }
 
     /**
+     * Marks the start of a genuine physical lens switch.
+     * The existing [TextureView] [SurfaceTexture] keeps displaying the last valid GPU frame
+     * (preventing black flashes), while any incoming per-lens sensor color normalization is
+     * staged and committed atomically on the very first real frame from the new sensor.
+     */
+    fun beginLensTransition() {
+        runOnUiThread {
+            isAwaitingFirstFrameAfterSwitch = true
+            removeCallbacks(lensTransitionFallbackRunnable)
+            postDelayed(lensTransitionFallbackRunnable, LENS_TRANSITION_TIMEOUT_MS)
+        }
+    }
+
+    private fun completeLensTransitionOnFirstFrame() {
+        isAwaitingFirstFrameAfterSwitch = false
+        removeCallbacks(lensTransitionFallbackRunnable)
+        val pR = pendingSensorNormR
+        val pG = pendingSensorNormG
+        val pB = pendingSensorNormB
+        if (pR != null && pG != null && pB != null) {
+            sensorNormR = pR
+            sensorNormG = pG
+            sensorNormB = pB
+            pendingSensorNormR = null
+            pendingSensorNormG = null
+            pendingSensorNormB = null
+            applyVisualEffect()
+        }
+        onFirstFrameAfterTransition?.invoke()
+    }
+
+    /**
      * Applies subtle per-lens white-point normalization when switching physical sensors so film
      * aesthetics remain consistent across ultrawide, wide, telephoto, and periscope optics.
      */
     fun updateSensorColorNorm(gainR: Float, gainG: Float, gainB: Float) {
         runOnUiThread {
-            sensorNormR = gainR
-            sensorNormG = gainG
-            sensorNormB = gainB
-            applyVisualEffect()
+            if (isAwaitingFirstFrameAfterSwitch) {
+                pendingSensorNormR = gainR
+                pendingSensorNormG = gainG
+                pendingSensorNormB = gainB
+            } else {
+                sensorNormR = gainR
+                sensorNormG = gainG
+                sensorNormB = gainB
+                applyVisualEffect()
+            }
         }
     }
 
@@ -198,6 +248,11 @@ class LiveFilterCameraView @JvmOverloads constructor(
     fun onPause() {
         runOnUiThread {
             isPaused = true
+            isAwaitingFirstFrameAfterSwitch = false
+            removeCallbacks(lensTransitionFallbackRunnable)
+            pendingSensorNormR = null
+            pendingSensorNormG = null
+            pendingSensorNormB = null
             stopGradingAnimation()
             pendingCamera2Target = null
             pendingSurfaceRequest?.willNotProvideSurface()
@@ -226,6 +281,11 @@ class LiveFilterCameraView @JvmOverloads constructor(
 
     fun releaseResources() {
         runOnUiThread {
+            isAwaitingFirstFrameAfterSwitch = false
+            removeCallbacks(lensTransitionFallbackRunnable)
+            pendingSensorNormR = null
+            pendingSensorNormG = null
+            pendingSensorNormB = null
             stopGradingAnimation()
             pendingCamera2Target = null
             pendingSurfaceRequest?.willNotProvideSurface()
@@ -271,6 +331,9 @@ class LiveFilterCameraView @JvmOverloads constructor(
     }
 
     override fun onSurfaceTextureUpdated(surface: SurfaceTexture) {
+        if (isAwaitingFirstFrameAfterSwitch) {
+            completeLensTransitionOnFirstFrame()
+        }
         if (!isPaused && agslSupported && currentGrading.grain > 0.01f && !isTransitionAnimating) {
             val nowMs = SystemClock.elapsedRealtime()
             // Throttle grain seed RenderEffect rebuilds to ~8 Hz (every 125ms) to preserve
@@ -640,6 +703,7 @@ class LiveFilterCameraView @JvmOverloads constructor(
 
     companion object {
         private const val GRAIN_UPDATE_INTERVAL_MS = 125L
+        private const val LENS_TRANSITION_TIMEOUT_MS = 600L
 
         /**
          * AGSL fragment shader (Android 13+ / API 33+) matching [com.example.imaging.AnalogGradingEngine]

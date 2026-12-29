@@ -11,8 +11,10 @@ import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
 import com.example.BuildConfig
 import com.example.audio.SoundAndHapticsEngine
+import android.os.SystemClock
 import com.example.camera.ActiveZoomKind
 import com.example.camera.CameraDeviceDescriptor
+import com.example.camera.CameraEngineState
 import com.example.camera.CameraFacingKind
 import com.example.camera.CameraFlashMode
 import com.example.camera.CameraFlashSyncController
@@ -28,6 +30,8 @@ import com.example.camera.LensDisplayMode
 import com.example.camera.LensVerificationState
 import com.example.camera.ManualCameraControls
 import com.example.camera.PhysicalCameraLens
+import com.example.camera.TapFocusStatus
+import com.example.camera.TapFocusTelemetry
 import com.example.camera.ZoomRangeSummary
 import com.example.camera.ZoomStopOption
 import com.example.data.local.PhotoEntity
@@ -133,6 +137,8 @@ data class CameraUiState(
     val zoomSelectionReason: String = "",
     val isZoomDialExpanded: Boolean = false,
     val isSwitchingLens: Boolean = false,
+    val cameraEngineState: CameraEngineState = CameraEngineState.INITIALIZING,
+    val tapFocusTelemetry: TapFocusTelemetry = TapFocusTelemetry(),
     val showProControls: Boolean = false,
     val manualControls: ManualCameraControls = ManualCameraControls(),
     // Developer-only Emulator Lens Selector Demonstration state (NEVER active on physical phones or release builds)
@@ -321,7 +327,8 @@ class CameraViewModel(
     private val imageProcessor: PolaroidImageProcessor,
     val soundAndHaptics: SoundAndHapticsEngine,
     private val performanceManager: PerformanceManager? = null,
-    private val hardwareStateStore: CameraHardwareStateStore? = null
+    private val hardwareStateStore: CameraHardwareStateStore? = null,
+    private val clockMs: () -> Long = { SystemClock.elapsedRealtime() }
 ) : ViewModel() {
 
     private val _uiState = MutableStateFlow(CameraUiState())
@@ -351,6 +358,7 @@ class CameraViewModel(
     private var hasRestoredUnfinishedStrip: Boolean = false
     @Volatile
     private var pendingLocalZoomMode: CameraZoomMode? = null
+    private var lastLensSwitchElapsedMs: Long = 0L
 
     init {
         viewModelScope.launch {
@@ -571,13 +579,15 @@ class CameraViewModel(
         isLifecyclePaused = true
         developLoopJob?.cancel()
         developLoopJob = null
-        // Collapse transient zoom dial and recover cleanly if paused mid-shutter delay
+        // Collapse transient zoom dial, clear transient tap-focus indicator, and recover cleanly if paused mid-shutter delay
         _uiState.update { state ->
             val wasCapturing = state.isCapturing || _dynamicIsland.value.stage == DynamicIslandStage.CAPTURING
             state.copy(
                 isZoomDialExpanded = false,
                 isCapturing = if (wasCapturing) false else state.isCapturing,
-                timerCountdownSeconds = if (wasCapturing) 0 else state.timerCountdownSeconds
+                timerCountdownSeconds = if (wasCapturing) 0 else state.timerCountdownSeconds,
+                tapFocusTelemetry = TapFocusTelemetry(),
+                cameraEngineState = if (wasCapturing) CameraEngineState.INITIALIZING else state.cameraEngineState
             )
         }
         if (_dynamicIsland.value.stage == DynamicIslandStage.CAPTURING) {
@@ -594,8 +604,16 @@ class CameraViewModel(
     fun onCameraScreenDisposed() {
         developLoopJob?.cancel()
         developLoopJob = null
-        if (_uiState.value.isCapturing || _uiState.value.timerCountdownSeconds > 0) {
-            _uiState.update { it.copy(isCapturing = false, timerCountdownSeconds = 0) }
+        if (_uiState.value.isCapturing || _uiState.value.timerCountdownSeconds > 0 ||
+            _uiState.value.tapFocusTelemetry.status != TapFocusStatus.IDLE
+        ) {
+            _uiState.update {
+                it.copy(
+                    isCapturing = false,
+                    timerCountdownSeconds = 0,
+                    tapFocusTelemetry = TapFocusTelemetry()
+                )
+            }
         }
         if (_dynamicIsland.value.stage == DynamicIslandStage.EXPANDED ||
             _dynamicIsland.value.stage == DynamicIslandStage.CAPTURING
@@ -614,7 +632,12 @@ class CameraViewModel(
         if (state.isCapturing || state.isSwitchingLens || current.isBusyWithCapture || current.isPrintOverlayActive) {
             return false
         }
-        _uiState.update { it.copy(isCapturing = true) }
+        _uiState.update {
+            it.copy(
+                isCapturing = true,
+                cameraEngineState = CameraEngineState.CAPTURING
+            )
+        }
         _dynamicIsland.update {
             it.copy(
                 stage = DynamicIslandStage.CAPTURING,
@@ -905,6 +928,11 @@ class CameraViewModel(
         _uiState.update {
             it.copy(
                 isCapturing = false,
+                cameraEngineState = if (it.cameraUnavailableError == null) {
+                    CameraEngineState.PREVIEW_READY
+                } else {
+                    CameraEngineState.ERROR_RECOVERY
+                },
                 statusBanner = message
             )
         }
@@ -1679,7 +1707,12 @@ class CameraViewModel(
         }
 
         soundAndHaptics.playButtonTap()
+        lastLensSwitchElapsedMs = clockMs()
         hardwareStateStore?.updateActiveLens(lens)
+        val sameLogicalZoomSwitch =
+            current.activePhysicalLens?.openCameraId == lens.openCameraId &&
+                current.activePhysicalLens.routingMode == com.example.camera.CameraRoutingMode.LOGICAL_ZOOM_RATIO_VERIFIED &&
+                lens.routingMode == com.example.camera.CameraRoutingMode.LOGICAL_ZOOM_RATIO_VERIFIED
         _uiState.update { state ->
             val caps = lens.capabilities
             val nextFacing = when (lens.facing) {
@@ -1708,7 +1741,9 @@ class CameraViewModel(
                 activePhysicalLens = lens,
                 activeCamera = lens.toLegacyDescriptor(state.hardwareProfile?.isEmulator == true),
                 lensFacing = nextFacing,
-                isSwitchingLens = true,
+                isSwitchingLens = !sameLogicalZoomSwitch,
+                cameraEngineState = if (sameLogicalZoomSwitch) CameraEngineState.PREVIEW_READY else CameraEngineState.LENS_SWITCHING,
+                tapFocusTelemetry = TapFocusTelemetry(),
                 zoomRatio = nativeMag,
                 minZoomRatio = zoomRange?.minZoom ?: 1f,
                 maxZoomRatio = (zoomRange?.maxZoom ?: fallbackMax).coerceAtMost(HybridZoomEngine.MAX_OVERALL_ZOOM),
@@ -1741,7 +1776,11 @@ class CameraViewModel(
     fun onLensOpening(lens: PhysicalCameraLens) {
         _uiState.update { state ->
             if (state.activePhysicalLens?.id == lens.id) {
-                state.copy(isSwitchingLens = true)
+                state.copy(
+                    isSwitchingLens = true,
+                    cameraEngineState = CameraEngineState.LENS_SWITCHING,
+                    tapFocusTelemetry = TapFocusTelemetry()
+                )
             } else {
                 state
             }
@@ -1762,6 +1801,7 @@ class CameraViewModel(
             if (state.activePhysicalLens?.id == lens.id) {
                 state.copy(
                     isSwitchingLens = false,
+                    cameraEngineState = CameraEngineState.PREVIEW_READY,
                     cameraUnavailableError = null,
                     activeNativeSensorAspectRatio = updatedSensorRatio
                 )
@@ -1770,6 +1810,27 @@ class CameraViewModel(
                     isSwitchingLens = false,
                     activeNativeSensorAspectRatio = updatedSensorRatio
                 )
+            }
+        }
+    }
+
+    fun onEngineStateChanged(engineState: CameraEngineState) {
+        _uiState.update { state ->
+            if (state.cameraEngineState == engineState) state
+            else state.copy(cameraEngineState = engineState)
+        }
+    }
+
+    fun onTapFocusStatusChanged(telemetry: TapFocusTelemetry) {
+        _uiState.update { state ->
+            // Ignore stale focus status packets from earlier requests
+            if (telemetry.requestId != 0L &&
+                state.tapFocusTelemetry.requestId > telemetry.requestId &&
+                telemetry.status != TapFocusStatus.IDLE
+            ) {
+                state
+            } else {
+                state.copy(tapFocusTelemetry = telemetry)
             }
         }
     }
@@ -2102,6 +2163,12 @@ class CameraViewModel(
             return
         }
 
+        val nowMs = clockMs()
+        val msSinceLastSwitch = if (lastLensSwitchElapsedMs > 0L) {
+            (nowMs - lastLensSwitchElapsedMs).coerceAtLeast(0L)
+        } else {
+            Long.MAX_VALUE
+        }
         val decision = HybridZoomEngine.selectSensorAndZoom(
             requestedZoom = targetZoom,
             profile = profile,
@@ -2110,14 +2177,20 @@ class CameraViewModel(
             currentLens = state.activePhysicalLens,
             currentZoom = state.zoomRatio,
             sceneTelemetry = state.verificationState.sceneTelemetry,
-            restrictedLensIds = state.restrictedLensIds
+            restrictedLensIds = state.restrictedLensIds,
+            msSinceLastLensSwitch = msSinceLastSwitch
         ) ?: return
 
         if (playFeedback) soundAndHaptics.playButtonTap()
         hardwareStateStore?.updateZoomDecision(decision)
 
         val switchingPhysicalSensor = state.activePhysicalLens?.id != decision.selectedLens.id
+        val sameLogicalZoomSwitch = switchingPhysicalSensor &&
+            state.activePhysicalLens?.openCameraId == decision.selectedLens.openCameraId &&
+            state.activePhysicalLens.routingMode == com.example.camera.CameraRoutingMode.LOGICAL_ZOOM_RATIO_VERIFIED &&
+            decision.selectedLens.routingMode == com.example.camera.CameraRoutingMode.LOGICAL_ZOOM_RATIO_VERIFIED
         if (switchingPhysicalSensor) {
+            lastLensSwitchElapsedMs = nowMs
             hardwareStateStore?.updateActiveLens(decision.selectedLens)
         }
 
@@ -2145,7 +2218,12 @@ class CameraViewModel(
             cur.copy(
                 activePhysicalLens = lens,
                 activeCamera = lens.toLegacyDescriptor(profile.isEmulator),
-                isSwitchingLens = switchingPhysicalSensor,
+                isSwitchingLens = switchingPhysicalSensor && !sameLogicalZoomSwitch,
+                cameraEngineState = when {
+                    switchingPhysicalSensor && !sameLogicalZoomSwitch -> CameraEngineState.LENS_SWITCHING
+                    else -> cur.cameraEngineState
+                },
+                tapFocusTelemetry = if (switchingPhysicalSensor) TapFocusTelemetry() else cur.tapFocusTelemetry,
                 zoomRatio = decision.effectiveOverallZoom,
                 minZoomRatio = range.minZoom,
                 maxZoomRatio = range.maxZoom,
@@ -2339,7 +2417,13 @@ class CameraViewModel(
     }
 
     fun setCameraError(message: String?) {
-        _uiState.update { it.copy(cameraUnavailableError = message, isSwitchingLens = false) }
+        _uiState.update {
+            it.copy(
+                cameraUnavailableError = message,
+                isSwitchingLens = false,
+                cameraEngineState = if (message != null) CameraEngineState.ERROR_RECOVERY else CameraEngineState.PREVIEW_READY
+            )
+        }
     }
 
     fun clearStatusBanner() {

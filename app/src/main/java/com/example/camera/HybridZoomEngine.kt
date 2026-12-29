@@ -42,7 +42,34 @@ object HybridZoomEngine {
     const val MAX_OVERALL_ZOOM: Float = 10f
 
     private const val HYSTERESIS_BAND_FRACTION = 0.08f
+    private const val MIN_ADAPTIVE_HYSTERESIS = 0.065f
+    private const val MAX_ADAPTIVE_HYSTERESIS = 0.125f
     private const val OPTICAL_MATCH_TOLERANCE = 0.045f
+
+    /**
+     * Short anti-oscillation cooldown between automatic physical sensor switches during continuous
+     * pinch/slider gestures. Deliberate quick-stop jumps bypass this cooldown immediately.
+     */
+    const val LENS_SWITCH_COOLDOWN_MS: Long = 320L
+
+    /**
+     * Computes a device-adaptive hysteresis band around an optical switch boundary based on the
+     * ratio between adjacent native optical focal lengths (no hardcoded OEM assumptions).
+     */
+    fun computeAdaptiveHysteresisBand(
+        lowerOpticalMag: Float,
+        upperOpticalMag: Float
+    ): Float {
+        val lo = lowerOpticalMag.coerceAtLeast(0.25f)
+        val hi = upperOpticalMag.coerceAtLeast(lo)
+        val stepRatio = hi / lo
+        return when {
+            stepRatio <= 1.6f -> MIN_ADAPTIVE_HYSTERESIS
+            stepRatio <= 2.3f -> HYSTERESIS_BAND_FRACTION
+            stepRatio <= 3.5f -> 0.10f
+            else -> MAX_ADAPTIVE_HYSTERESIS
+        }
+    }
 
     /**
      * Clamps any requested or restored overall magnification safely into
@@ -327,7 +354,8 @@ object HybridZoomEngine {
         currentLens: PhysicalCameraLens?,
         currentZoom: Float,
         sceneTelemetry: SceneTelemetrySnapshot = SceneTelemetrySnapshot(),
-        restrictedLensIds: Set<String> = emptySet()
+        restrictedLensIds: Set<String> = emptySet(),
+        msSinceLastLensSwitch: Long = Long.MAX_VALUE
     ): HybridZoomDecision? {
         val lenses = profile.verifiedLensesForFacing(facing)
             .filter { it.id !in restrictedLensIds }
@@ -371,25 +399,54 @@ object HybridZoomEngine {
             )
         }
 
-        // Determine capable candidate sensors for the requested magnification
-        val capable = zoomCandidates.filter { lens ->
-            canLensServeZoom(
-                lens = lens,
-                requestedZoom = clampedOverall,
-                profile = profile,
-                facing = facing,
-                isCurrentLens = currentLens?.id == lens.id
+        // Close-up / macro focus optimization in SMART_HYBRID:
+        // If the subject is closer than the primary wide lens can focus (measured via live diopter
+        // telemetry) and the user is at wide-to-normal zoom, consider verified macro-capable lenses
+        // (AF ultrawide with closer minimum focus distance or dedicated macro lens).
+        val closeUpMacroCandidate = if (sceneTelemetry.isCloseFocus && clampedOverall in 0.5f..2.2f) {
+            findBestCloseUpMacroLens(
+                allLenses = lenses,
+                primaryLens = primaryLens,
+                sceneTelemetry = sceneTelemetry
             )
+        } else {
+            null
+        }
+
+        // Determine capable candidate sensors for the requested magnification
+        val capable = buildList {
+            zoomCandidates.forEach { lens ->
+                if (canLensServeZoom(
+                        lens = lens,
+                        requestedZoom = clampedOverall,
+                        profile = profile,
+                        facing = facing,
+                        isCurrentLens = currentLens?.id == lens.id
+                    )
+                ) {
+                    add(lens)
+                }
+            }
+            if (closeUpMacroCandidate != null && none { it.id == closeUpMacroCandidate.id }) {
+                add(closeUpMacroCandidate)
+            }
         }.ifEmpty { listOf(primaryLens) }
 
-        val bestLens = chooseBestQualityLens(
-            candidates = capable,
-            primaryLens = primaryLens,
-            requestedZoom = clampedOverall,
-            currentLens = currentLens?.takeIf { it.facing == facing && it in capable },
-            currentZoom = currentZoom,
-            sceneTelemetry = sceneTelemetry
-        )
+        val bestLens = if (closeUpMacroCandidate != null && closeUpMacroCandidate in capable &&
+            shouldPreferCloseUpMacroLens(closeUpMacroCandidate, primaryLens, sceneTelemetry)
+        ) {
+            closeUpMacroCandidate
+        } else {
+            chooseBestQualityLens(
+                candidates = capable,
+                primaryLens = primaryLens,
+                requestedZoom = clampedOverall,
+                currentLens = currentLens?.takeIf { it.facing == facing && it in capable },
+                currentZoom = currentZoom,
+                sceneTelemetry = sceneTelemetry,
+                msSinceLastLensSwitch = msSinceLastLensSwitch
+            )
+        }
 
         val useLogicalZoom = bestLens.routingMode == CameraRoutingMode.LOGICAL_ZOOM_RATIO_VERIFIED
         val sensorRelativeZoom: Float
@@ -479,11 +536,11 @@ object HybridZoomEngine {
             return if (lr != null) {
                 requestedZoom in (lr.lower - 0.02f)..(lr.upper + 0.02f)
             } else {
-                val lowerFraction = if (isCurrentLens) 1f - HYSTERESIS_BAND_FRACTION - 0.005f else 0.94f
+                val lowerFraction = if (isCurrentLens) 1f - MAX_ADAPTIVE_HYSTERESIS - 0.005f else 0.94f
                 requestedZoom >= lens.opticalMagnification * lowerFraction
             }
         }
-        val lowerFraction = if (isCurrentLens) 1f - HYSTERESIS_BAND_FRACTION - 0.005f else 0.96f
+        val lowerFraction = if (isCurrentLens) 1f - MAX_ADAPTIVE_HYSTERESIS - 0.005f else 0.96f
         val minZoomForLens = lens.opticalMagnification * lowerFraction
         val maxZoomForLens = lens.opticalMagnification * lens.capabilities.effectiveMaxSensorZoom * 1.02f
         return requestedZoom in minZoomForLens..maxZoomForLens
@@ -495,32 +552,53 @@ object HybridZoomEngine {
         requestedZoom: Float,
         currentLens: PhysicalCameraLens?,
         currentZoom: Float,
-        sceneTelemetry: SceneTelemetrySnapshot
+        sceneTelemetry: SceneTelemetrySnapshot,
+        msSinceLastLensSwitch: Long = Long.MAX_VALUE
     ): PhysicalCameraLens {
         if (candidates.size == 1) return candidates.first()
 
-        // Hysteresis check: if the user is smoothly zooming near an optical boundary and the currently active
-        // lens is still within the ±8% hysteresis band around a candidate switch threshold, stay on currentLens
-        // to eliminate viewfinder oscillation/flicker.
-        if (currentLens != null && abs(requestedZoom - currentZoom) < 0.35f) {
+        val isContinuousSmallStep = abs(requestedZoom - currentZoom) < 0.45f
+        if (currentLens != null && isContinuousSmallStep) {
             val currentCrop = (requestedZoom / currentLens.opticalMagnification.coerceAtLeast(0.25f))
                 .coerceAtLeast(1f)
-            val zoomingOutPastOptical = requestedZoom < currentZoom &&
-                requestedZoom >= currentLens.opticalMagnification * (1f - HYSTERESIS_BAND_FRACTION)
-            val zoomingInBelowNextThreshold = requestedZoom > currentZoom &&
-                candidates.any { other ->
-                    other.id != currentLens.id &&
-                        other.opticalMagnification > currentLens.opticalMagnification &&
-                        requestedZoom in (other.opticalMagnification * (1f - HYSTERESIS_BAND_FRACTION))..(other.opticalMagnification * (1f + HYSTERESIS_BAND_FRACTION * 0.5f))
-                }
-            if ((zoomingOutPastOptical || zoomingInBelowNextThreshold) &&
-                currentCrop <= currentLens.capabilities.effectiveMaxSensorZoom
+            val currentPenalty = computeScenePenalty(currentLens, primaryLens, requestedZoom, sceneTelemetry)
+            val currentCanLegallyCover = currentCrop <= maxPermittedSensorRelativeZoom(currentLens) + 0.01f &&
+                requestedZoom >= currentLens.opticalMagnification * (1f - MAX_ADAPTIVE_HYSTERESIS)
+
+            // 1. Short switching cooldown during continuous zoom prevents rapid back-and-forth sensor thrashing
+            if (msSinceLastLensSwitch in 0 until LENS_SWITCH_COOLDOWN_MS &&
+                currentCanLegallyCover &&
+                currentPenalty > 0.7f
             ) {
-                // Only hold hysteresis if close-focus/low-light isn't actively forcing a switch
-                val currentPenalty = computeScenePenalty(currentLens, primaryLens, requestedZoom, sceneTelemetry)
-                if (currentPenalty > 0.7f) {
-                    return currentLens
-                }
+                return currentLens
+            }
+
+            // 2. Adaptive optical boundary hysteresis scaled to the adjacent lens focal-length gap
+            val nearestUpper = candidates
+                .filter { it.id != currentLens.id && it.opticalMagnification > currentLens.opticalMagnification }
+                .minByOrNull { it.opticalMagnification }
+            val nearestLower = candidates
+                .filter { it.id != currentLens.id && it.opticalMagnification < currentLens.opticalMagnification }
+                .maxByOrNull { it.opticalMagnification }
+
+            val upperBand = nearestUpper?.let {
+                computeAdaptiveHysteresisBand(currentLens.opticalMagnification, it.opticalMagnification)
+            } ?: HYSTERESIS_BAND_FRACTION
+            val lowerBand = nearestLower?.let {
+                computeAdaptiveHysteresisBand(it.opticalMagnification, currentLens.opticalMagnification)
+            } ?: HYSTERESIS_BAND_FRACTION
+
+            val zoomingOutPastOptical = requestedZoom < currentZoom &&
+                requestedZoom >= currentLens.opticalMagnification * (1f - lowerBand)
+            val zoomingInBelowNextThreshold = requestedZoom > currentZoom &&
+                nearestUpper != null &&
+                requestedZoom in (nearestUpper.opticalMagnification * (1f - upperBand))..(nearestUpper.opticalMagnification * (1f + upperBand * 0.55f))
+
+            if ((zoomingOutPastOptical || zoomingInBelowNextThreshold) &&
+                currentCrop <= currentLens.capabilities.effectiveMaxSensorZoom &&
+                currentPenalty > 0.7f
+            ) {
+                return currentLens
             }
         }
 
@@ -533,6 +611,51 @@ object HybridZoomEngine {
                 sceneTelemetry = sceneTelemetry
             )
         } ?: primaryLens
+    }
+
+    private fun findBestCloseUpMacroLens(
+        allLenses: List<PhysicalCameraLens>,
+        primaryLens: PhysicalCameraLens,
+        sceneTelemetry: SceneTelemetrySnapshot
+    ): PhysicalCameraLens? {
+        val focusDiopters = sceneTelemetry.focusDistanceDiopters ?: return null
+        val primaryMinFocus = primaryLens.capabilities.minFocusDistanceDiopters
+        // Only engage macro optimization when subject distance genuinely approaches/exceeds primary close-focus limit
+        if (primaryMinFocus <= 0f || focusDiopters < primaryMinFocus * 0.90f) {
+            return null
+        }
+
+        // Prefer an AF-capable ultrawide with significantly closer focus distance (higher detail & brighter optics)
+        val afUltrawideMacro = allLenses
+            .filter {
+                it.id != primaryLens.id &&
+                    it.lensType == LensType.ULTRAWIDE &&
+                    it.capabilities.supportsAutofocus &&
+                    it.capabilities.minFocusDistanceDiopters > primaryMinFocus * 1.35f
+            }
+            .maxByOrNull { it.capabilities.minFocusDistanceDiopters }
+        if (afUltrawideMacro != null) return afUltrawideMacro
+
+        // Otherwise check for a verified dedicated macro lens with sufficient quality
+        return allLenses
+            .filter {
+                it.id != primaryLens.id &&
+                    it.lensType == LensType.MACRO &&
+                    it.capabilities.minFocusDistanceDiopters > primaryMinFocus * 1.35f
+            }
+            .maxByOrNull { it.capabilities.maxJpegMegapixels }
+    }
+
+    private fun shouldPreferCloseUpMacroLens(
+        macroCandidate: PhysicalCameraLens,
+        primaryLens: PhysicalCameraLens,
+        sceneTelemetry: SceneTelemetrySnapshot
+    ): Boolean {
+        val focusDiopters = sceneTelemetry.focusDistanceDiopters ?: return false
+        val primaryMinFocus = primaryLens.capabilities.minFocusDistanceDiopters
+        if (primaryMinFocus <= 0f) return false
+        return focusDiopters >= primaryMinFocus * 0.94f &&
+            macroCandidate.capabilities.minFocusDistanceDiopters > primaryMinFocus * 1.35f
     }
 
     private fun scoreLensForZoom(
@@ -803,6 +926,10 @@ object HybridZoomEngine {
     ): String {
         val zoomLabel = formatLiveMagnification(requestedZoom)
         return when {
+            sceneTelemetry.isCloseFocus &&
+                (lens.lensType == LensType.MACRO ||
+                    (lens.lensType == LensType.ULTRAWIDE && requestedZoom >= 0.9f && lens.capabilities.supportsAutofocus)) ->
+                "${lens.summaryTitle} engaged for close-up macro focus"
             activeZoomKind == ActiveZoomKind.OPTICAL ->
                 "Native optical ${lens.summaryTitle} at $zoomLabel"
             sceneTelemetry.isCloseFocus && lens.id == primaryLens.id && requestedZoom > 1.8f ->

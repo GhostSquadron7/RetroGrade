@@ -28,6 +28,7 @@ import androidx.camera.lifecycle.ProcessCameraProvider
 import androidx.camera.view.PreviewView
 import coil.request.ImageRequest
 import com.example.BuildConfig
+import com.example.camera.CameraEngineState
 import com.example.camera.CameraFlashMode
 import com.example.camera.CameraHardwareInspector
 import com.example.camera.FlashCaptureDiagnostics
@@ -36,6 +37,8 @@ import com.example.camera.LiveFilterCameraView
 import com.example.camera.NativeCamera2Callbacks
 import com.example.camera.NativeCamera2Engine
 import com.example.camera.PhysicalCameraLens
+import com.example.camera.TapFocusStatus
+import com.example.camera.TapFocusTelemetry
 import com.example.camera.UniversalCameraDiscoveryEngine
 import com.example.imaging.PresetThumbnailCache
 import com.example.performance.EffectivePerformanceProfile
@@ -530,12 +533,48 @@ fun CameraScreen(
     val shutterCurtainProgress = remember { Animatable(1f) }
     val flashAlpha = remember { Animatable(0f) }
     var focusIndicatorOffset by remember { mutableStateOf<Offset?>(null) }
+    var focusIndicatorDismissJob by remember { mutableStateOf<Job?>(null) }
+    var cameraXFocusRequestId by remember { mutableStateOf(0L) }
     var flipRotationTarget by remember { mutableFloatStateOf(0f) }
     val flipIconRotation by animateFloatAsState(
         targetValue = flipRotationTarget,
         animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
         label = "flipRotation"
     )
+
+    // Keep focus reticle visibility synchronized honestly with real Camera2 / CameraX focus status
+    LaunchedEffect(uiState.tapFocusTelemetry.requestId, uiState.tapFocusTelemetry.status) {
+        when (uiState.tapFocusTelemetry.status) {
+            TapFocusStatus.IDLE -> {
+                focusIndicatorDismissJob?.cancel()
+                focusIndicatorOffset = null
+            }
+            TapFocusStatus.FOCUSING -> {
+                focusIndicatorDismissJob?.cancel()
+            }
+            TapFocusStatus.LOCKED_SUCCESS -> {
+                focusIndicatorDismissJob?.cancel()
+                focusIndicatorDismissJob = scope.launch {
+                    delay(1_150L)
+                    focusIndicatorOffset = null
+                }
+            }
+            TapFocusStatus.LOCKED_FAILED -> {
+                focusIndicatorDismissJob?.cancel()
+                focusIndicatorDismissJob = scope.launch {
+                    delay(850L)
+                    focusIndicatorOffset = null
+                }
+            }
+        }
+    }
+
+    LaunchedEffect(isLifecyclePaused, uiState.activePhysicalLens?.id, uiState.lensFacing) {
+        if (isLifecyclePaused || uiState.isSwitchingLens) {
+            focusIndicatorDismissJob?.cancel()
+            focusIndicatorOffset = null
+        }
+    }
 
     val effectiveTestingMode = BuildConfig.DEBUG && userSettings.cameraTestingModeEnabled
     val effectivePreferredCameraId = if (effectiveTestingMode) {
@@ -650,6 +689,14 @@ fun CameraScreen(
 
                 override fun onFlashDiagnosticsUpdated(diagnostics: FlashCaptureDiagnostics) {
                     viewModel.onFlashDiagnosticsUpdated(diagnostics)
+                }
+
+                override fun onEngineStateChanged(state: CameraEngineState) {
+                    viewModel.onEngineStateChanged(state)
+                }
+
+                override fun onTapFocusStatusChanged(telemetry: TapFocusTelemetry) {
+                    viewModel.onTapFocusStatusChanged(telemetry)
                 }
 
                 override fun onCameraError(message: String) {
@@ -1415,37 +1462,78 @@ fun CameraScreen(
                                             previewViewRef,
                                             fallbackToPreviewView,
                                             uiState.supportsTapToFocus,
+                                            uiState.isFrontCamera,
+                                            userSettings.mirrorFrontCamera,
                                             viewfinderSizePx
                                         ) {
                                             detectTapGestures { tapOffset ->
                                                 if (!uiState.supportsTapToFocus) return@detectTapGestures
+                                                if (uiState.isCapturing || uiState.isSwitchingLens) return@detectTapGestures
+                                                val unmirrorFront = uiState.isFrontCamera && !userSettings.mirrorFrontCamera
                                                 if (!fallbackToPreviewView) {
                                                     val w = viewfinderSizePx.width.coerceAtLeast(1)
                                                     val h = viewfinderSizePx.height.coerceAtLeast(1)
+                                                    focusIndicatorDismissJob?.cancel()
                                                     focusIndicatorOffset = tapOffset
                                                     nativeCameraEngine.triggerTapToFocus(
-                                                        normalizedX = tapOffset.x / w.toFloat(),
-                                                        normalizedY = tapOffset.y / h.toFloat()
+                                                        tapX = tapOffset.x,
+                                                        tapY = tapOffset.y,
+                                                        viewWidth = w,
+                                                        viewHeight = h,
+                                                        isPreviewHorizontallyFlipped = unmirrorFront
                                                     )
-                                                    scope.launch {
-                                                        delay(900)
-                                                        focusIndicatorOffset = null
-                                                    }
                                                 } else {
                                                     val factory = previewViewRef?.meteringPointFactory ?: return@detectTapGestures
                                                     val cam = boundCamera ?: return@detectTapGestures
                                                     val point = factory.createPoint(tapOffset.x, tapOffset.y)
-                                                    val action = FocusMeteringAction.Builder(point)
-                                                        .setAutoCancelDuration(3, TimeUnit.SECONDS)
+                                                    val action = FocusMeteringAction.Builder(
+                                                        point,
+                                                        FocusMeteringAction.FLAG_AF or FocusMeteringAction.FLAG_AE
+                                                    )
+                                                        .setAutoCancelDuration(4, TimeUnit.SECONDS)
                                                         .build()
                                                     if (!cam.cameraInfo.isFocusMeteringSupported(action)) {
                                                         return@detectTapGestures
                                                     }
+                                                    val reqId = ++cameraXFocusRequestId
+                                                    focusIndicatorDismissJob?.cancel()
                                                     focusIndicatorOffset = tapOffset
-                                                    runCatching { cam.cameraControl.startFocusAndMetering(action) }
-                                                    scope.launch {
-                                                        delay(900)
-                                                        focusIndicatorOffset = null
+                                                    viewModel.onTapFocusStatusChanged(
+                                                        TapFocusTelemetry(
+                                                            requestId = reqId,
+                                                            status = TapFocusStatus.FOCUSING
+                                                        )
+                                                    )
+                                                    runCatching { cam.cameraControl.cancelFocusAndMetering() }
+                                                    val future = runCatching {
+                                                        cam.cameraControl.startFocusAndMetering(action)
+                                                    }.getOrNull()
+                                                    if (future != null) {
+                                                        future.addListener(
+                                                            {
+                                                                if (reqId != cameraXFocusRequestId) return@addListener
+                                                                val succeeded = runCatching { future.get().isFocusSuccessful }
+                                                                    .getOrDefault(false)
+                                                                viewModel.onTapFocusStatusChanged(
+                                                                    TapFocusTelemetry(
+                                                                        requestId = reqId,
+                                                                        status = if (succeeded) {
+                                                                            TapFocusStatus.LOCKED_SUCCESS
+                                                                        } else {
+                                                                            TapFocusStatus.LOCKED_FAILED
+                                                                        }
+                                                                    )
+                                                                )
+                                                            },
+                                                            ContextCompat.getMainExecutor(context)
+                                                        )
+                                                    } else {
+                                                        viewModel.onTapFocusStatusChanged(
+                                                            TapFocusTelemetry(
+                                                                requestId = reqId,
+                                                                status = TapFocusStatus.LOCKED_FAILED
+                                                            )
+                                                        )
                                                     }
                                                 }
                                             }
@@ -1498,6 +1586,7 @@ fun CameraScreen(
 
                                     ViewfinderReticleOverlay(
                                         focusOffset = focusIndicatorOffset,
+                                        focusStatus = uiState.tapFocusTelemetry.status,
                                         isStrip = uiState.selectedFormat.isStrip
                                     )
 
@@ -2086,8 +2175,19 @@ private fun ShutterButton(
 @Composable
 private fun ViewfinderReticleOverlay(
     focusOffset: Offset?,
+    focusStatus: TapFocusStatus = TapFocusStatus.IDLE,
     isStrip: Boolean
 ) {
+    val ringScale by animateFloatAsState(
+        targetValue = when (focusStatus) {
+            TapFocusStatus.FOCUSING -> 1.12f
+            TapFocusStatus.LOCKED_SUCCESS -> 0.94f
+            TapFocusStatus.LOCKED_FAILED -> 1.04f
+            TapFocusStatus.IDLE -> 1f
+        },
+        animationSpec = spring(dampingRatio = 0.72f, stiffness = Spring.StiffnessMedium),
+        label = "focusRingScale"
+    )
     Canvas(modifier = Modifier.fillMaxSize()) {
         val corner = size.minDimension * 0.08f
         val pad = 16.dp.toPx()
@@ -2110,13 +2210,25 @@ private fun ViewfinderReticleOverlay(
         }
 
         focusOffset?.let { center ->
-            val r = 24.dp.toPx()
+            val ringColor = when (focusStatus) {
+                TapFocusStatus.LOCKED_SUCCESS -> PaperIvory
+                TapFocusStatus.LOCKED_FAILED -> TerracottaCoral.copy(alpha = 0.85f)
+                TapFocusStatus.FOCUSING, TapFocusStatus.IDLE -> MustardGold
+            }
+            val r = 24.dp.toPx() * ringScale
             drawCircle(
-                color = MustardGold,
+                color = ringColor,
                 radius = r,
                 center = center,
                 style = Stroke(width = 2.dp.toPx())
             )
+            if (focusStatus == TapFocusStatus.LOCKED_SUCCESS) {
+                drawCircle(
+                    color = MustardGold,
+                    radius = 2.5.dp.toPx(),
+                    center = center
+                )
+            }
         }
     }
 }

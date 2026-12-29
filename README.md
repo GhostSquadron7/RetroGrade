@@ -8,22 +8,21 @@ RetroGrade processes all camera photos, film presets, print frames, and edits **
 
 ---
 
-## Direct APK Download (v1.3.0)
+## Direct APK Download (v1.3.1)
 
-- **Latest Stable Android APK (v1.3.0):** [https://github.com/GhostSquadron7/RetroGrade/releases/download/v1.3.0/RetroGrade.apk](https://github.com/GhostSquadron7/RetroGrade/releases/download/v1.3.0/RetroGrade.apk)
+- **Latest Stable Android APK (v1.3.1):** [https://github.com/GhostSquadron7/RetroGrade/releases/download/v1.3.1/RetroGrade.apk](https://github.com/GhostSquadron7/RetroGrade/releases/download/v1.3.1/RetroGrade.apk)
 - **Always-Latest Direct Download:** [https://github.com/GhostSquadron7/RetroGrade/releases/latest/download/RetroGrade.apk](https://github.com/GhostSquadron7/RetroGrade/releases/latest/download/RetroGrade.apk)
 - **Source Code Repository:** [https://github.com/GhostSquadron7/RetroGrade](https://github.com/GhostSquadron7/RetroGrade)
 - **All Versions & Release History:** [https://github.com/GhostSquadron7/RetroGrade/releases](https://github.com/GhostSquadron7/RetroGrade/releases)
 
 ---
 
-## What's New in v1.3.0
+## What's New in v1.3.1
 
-- **New Poster Frame Collection (`Edit → Frames → Poster`):** 8 handcrafted layered poster templates — **Magazine Cover**, **Film Strip**, **Polaroid Stack**, **Postcard** (editable destination & vintage postage stamp), **Art Print** (editable gallery serif headline), **Film Poster**, **Scrapbook**, and **Vintage Cinema** — alongside all 12 Original, Vintage Heritage, and Modern Minimalist frames (20 curated frames total).
-- **Automatic RetroGrade Signature Watermark:** Automatically enabled on every new capture across Classic, Mini, Square, Strip (Single & Triple Shot), and Standard modes (`Bottom Right`, `Small`, `78%` opacity, adaptive contrast), displayed immediately in post-capture preview, and customizable or removable per photo in `Edit → Signature` while keeping original captures completely watermark-free.
-- **Native GitHub In-App Updates (`Settings → Check for Updates`):** On-demand stable release checker powered by GitHub Releases with installed vs. available version comparison, release notes, APK download size, streaming download progress, SHA-256 checksum & signing-certificate verification, downgrade protection, and native in-place Android installation preserving all photos and settings.
-- **Physical Volume Button Shutter & Zoom (`Settings → Volume Button Action`):** Capture photographs with hardware Volume Up or Volume Down buttons using the exact same camera pipeline (or switch to Volume Up Only, Volume Down Only, Zoom Control, or System Volume), with strict anti-repeat protection and automatic system-volume restoration outside the live viewfinder.
-- **Refined Zoom Selector & 10× Maximum Hybrid Zoom Cap:** Updated quick-access zoom stops (`0.5× | 1× | 2× | 3× | 6× | 8×`, displayed only when supported by the active camera) paired with a clean 10× maximum overall magnification ceiling across continuous pinch-to-zoom, zoom slider, and volume zoom for both front and rear cameras while preserving optical-first lens switching and millimetre readouts.
+- **Seamless Physical & Logical Lens Switching:** Eliminates redundant camera device/session teardowns during logical multi-camera zoom transitions, reuses open logical `CameraDevice` instances across physical-stream switches, holds the last preview frame cleanly with atomic color-normalization staging to avoid black flashes, and prevents lens hunting near crossover thresholds via adaptive focal-gap hysteresis and short switch cooldowns.
+- **Smooth Hardware Zoom Transitions:** Coalesces rapid pinch/slider zoom gestures onto the Camera2 handler thread and applies smooth logarithmic ease-out zoom glides for quick-access stops (`0.5× | 1× | 2× | 3× | 6× | 8×`, capped at `10×`) while snapping immediately when the shutter is pressed.
+- **Intelligent Autofocus & Sensor-Accurate Tap-to-Focus:** Maps viewfinder taps accurately across sensor orientation, display rotation, front-camera mirroring, aspect-ratio crop, and active zoom crop; tracks real Camera2/CameraX AF lock states (`FOCUSING`, `LOCKED_SUCCESS`, `LOCKED_FAILED`); cancels obsolete AF triggers; resumes continuous picture autofocus automatically; optimizes close-up/macro lens selection in Smart Hybrid mode; and waits briefly (up to 450 ms) for scanning AF to settle on non-flash shots.
+- **Exposure, OIS Stabilization & Centralized Camera State:** Preserves AE/AF metering regions across tap-to-focus, keeps OIS active while preventing EIS video-stabilization interference on still streams, and coordinates camera lifecycle transitions through a centralized `CameraEngineState` state machine with clean background/pause resource teardown.
 
 ---
 
@@ -41,7 +40,7 @@ RetroGrade processes all camera photos, film presets, print frames, and edits **
 
 ## Compatibility & App Details
 
-- **Current Version:** `v1.3.0` (`versionCode = 4`)
+- **Current Version:** `v1.3.1` (`versionCode = 5`)
 - **Minimum Android Version:** Android 8.0 Oreo (**API 26**)
 - **Target / Compile SDK:** Android API 36
 - **Application ID:** `com.aistudio.snapora.vxkrmp`
@@ -51,9 +50,9 @@ RetroGrade processes all camera photos, film presets, print frames, and edits **
 
 ## Installation & Updating on Android
 
-### Updating from an Existing RetroGrade Installation (v1.2.0 → v1.3.0)
+### Updating from an Existing RetroGrade Installation (v1.3.0 → v1.3.1)
 1. Open **RetroGrade → Settings → Check for Updates**.
-2. Tap **Download & Install** when **v1.3.0** appears.
+2. Tap **Download & Install** when **v1.3.1** appears.
 3. RetroGrade verifies the APK's SHA-256 checksum, application ID, `versionCode`, and signing certificate before launching Android's native installer — all saved photos, edits, and settings are preserved in place.
 
 ### First-Time Installation
@@ -81,11 +80,11 @@ RetroGrade processes all camera photos, film presets, print frames, and edits **
 - Compiles Kotlin, runs Android Lint (`:app:lintDebug`), executes all JVM/Robolectric unit tests (`:app:testDebugUnitTest`), builds `RetroGrade.apk`, and uploads downloadable artifacts.
 
 ### Automatic GitHub Releases (`.github/workflows/android-release.yml`)
-Whenever a version tag starting with `v` is published (e.g., `v1.3.0`):
+Whenever a version tag starting with `v` is published (e.g., `v1.3.1`):
 
 ```bash
-git tag v1.3.0
-git push origin v1.3.0
+git tag v1.3.1
+git push origin v1.3.1
 ```
 
 GitHub Actions automatically:
@@ -121,7 +120,8 @@ Configure these repository secrets under **Settings → Secrets and variables �
 
 ## Version History
 
-- **`v1.3.0` (`versionCode 4`) — Creative Frames, Signature & In-App Updates:** Added 8 new layered Poster Collection frames with editable text areas on Postcard & Art Print, automatic default RetroGrade Signature watermark on every capture across all modes, and native GitHub in-app update checker with verified streaming APK installation.
+- **`v1.3.1` (`versionCode 5`) — Seamless Camera & Autofocus Optimization:** Zero-rebind logical zoom switching, CameraDevice reuse on physical-stream switches, preview frame retention with atomic sensor color-norm staging, coalesced smooth hardware zoom glides, orientation/crop-aware tap-to-focus with real AF lock telemetry and bounded shutter AF readiness, close-up macro optimization in Smart Hybrid mode, OIS/EIS interference prevention, and centralized `CameraEngineState` lifecycle management.
+- **`v1.3.0` (`versionCode 4`) — Creative Frames, Signature & In-App Updates:** Added 8 new layered Poster Collection frames with editable text areas on Postcard & Art Print, automatic default RetroGrade Signature watermark on every capture across all modes, native GitHub in-app update checker with verified streaming APK installation, physical Volume Button Shutter & Zoom, and updated `0.5× | 1× | 2× | 3× | 6× | 8×` zoom selector with a 10× maximum hybrid zoom cap.
 - **`v1.2.0` (`versionCode 3`):** Native camera flash synchronization & exposure metering fix, Vintage Heritage & Modern Minimalist print frame customization studio, 26 curated film presets, Universal Hybrid Optical & Digital Zoom Engine, and developer credit in Settings.
 - **`v1.1.0` (`versionCode 2`):** Dual Single Shot & Triple Shot vertical photo strip modes, camera hardware diagnostics, and permanent light-mode theme stability.
 - **`v1.0.0` (`versionCode 1`):** Initial stable RetroGrade release featuring native CameraX instant camera, Dynamic Island Polaroid ejection & shake-to-develop animation, 5 print formats, offline Photo Studio editor, and paginated Print Box gallery.
@@ -134,7 +134,7 @@ Found an issue or device-specific camera quirk? Open an issue at [https://github
 
 Please include:
 1. Device model and Android version (e.g., Pixel 8, Android 15).
-2. RetroGrade version (e.g., `v1.3.0`).
+2. RetroGrade version (e.g., `v1.3.1`).
 3. Steps to reproduce and whether it happened on front or rear camera.
 
 ---

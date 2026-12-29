@@ -7,9 +7,9 @@ on:
   workflow_dispatch:
     inputs:
       release_tag:
-        description: 'Version tag to publish (e.g. v1.3.0)'
+        description: 'Version tag to publish (e.g. v1.3.1)'
         required: true
-        default: 'v1.3.0'
+        default: 'v1.3.1'
 
 permissions:
   contents: write
@@ -31,7 +31,9 @@ jobs:
           else
             TAG="${GITHUB_REF_NAME}"
           fi
-          if [ "$TAG" = "v1.3.0" ]; then
+          if [ "$TAG" = "v1.3.1" ]; then
+            TITLE="RetroGrade v1.3.1 – Seamless Camera & Autofocus Optimization"
+          elif [ "$TAG" = "v1.3.0" ]; then
             TITLE="RetroGrade v1.3.0 – Creative Frames, Signature & In-App Updates"
           else
             TITLE="RetroGrade ${TAG}"
@@ -183,11 +185,11 @@ jobs:
           ${WARNING_NOTE}
 
           ## What's New in ${TAG}
-          - **New Poster Frame Collection (Edit → Frames):** Added 8 layered poster templates — Magazine Cover, Film Strip, Polaroid Stack, Postcard (with editable destination & postage stamp), Art Print (with editable serif headline), Film Poster, Scrapbook, and Vintage Cinema.
-          - **Automatic RetroGrade Signature Watermark:** Automatically enabled on every new capture across all modes (Bottom Right, Small, 78% opacity, adaptive contrast) with immediate post-capture preview and per-photo toggle in Edit → Signature while keeping original captures watermark-free.
-          - **Native GitHub In-App Updates (Settings → Check for Updates):** Check for stable releases from GitHub, view release notes and APK size, monitor streaming download progress, verify SHA-256 checksum & signing compatibility, and install updates in place without losing photos or settings.
-          - **Physical Volume Button Shutter & Zoom (Settings → Volume Button Action):** Capture with Volume Up/Down using the native camera pipeline (or configure Volume Up Only, Volume Down Only, Zoom Control, or System Volume) with anti-repeat protection and context-aware system volume restoration.
-          - **Refined Zoom Selector & 10× Maximum Hybrid Zoom Cap:** Updated quick-access zoom selector (`0.5× | 1× | 2× | 3× | 6× | 8×`, shown only when supported by the active camera) with an overall 10× maximum limit across continuous pinch, slider, and volume zoom while preserving optical-first lens switching.
+          - **Seamless Physical & Logical Lens Switching:** Eliminates redundant camera device/session teardowns during logical multi-camera zoom transitions, reuses open logical CameraDevice instances across physical-stream switches, holds the last rendered preview frame with atomic color-normalization staging to avoid black flashes, and prevents lens oscillation with adaptive focal-gap hysteresis and short switch cooldowns.
+          - **Smooth Hardware Zoom & Coalesced Controls:** Coalesces rapid pinch/slider zoom updates onto the Camera2 handler thread and applies smooth logarithmic ease-out zoom glides for quick-access stops (`0.5× | 1× | 2× | 3× | 6× | 8×`, capped at `10×`) while snapping instantaneously on shutter press.
+          - **Intelligent Autofocus & Accurate Tap-to-Focus:** Uses orientation-, mirror-, aspect-crop-, and zoom-crop-aware sensor coordinate mapping, cancels stale AF triggers, tracks true Camera2/CameraX AF lock states (`FOCUSING`, `LOCKED_SUCCESS`, `LOCKED_FAILED`), resumes continuous picture autofocus automatically, improves close-up/macro lens selection in Smart Hybrid mode, and applies a bounded 450 ms shutter AF readiness wait for non-flash captures.
+          - **Exposure, OIS Stabilization & Centralized Camera State:** Preserves AE/AF regions cleanly during tap-to-focus, keeps OIS active while disabling EIS video-stabilization interference on still streams, and introduces a centralized `CameraEngineState` lifecycle model with full runnable/timer cleanup across switches, backgrounding, and error recovery.
+          - **Full v1.3.0 Feature Set Preserved:** Includes all 8 layered Poster Frames, automatic RetroGrade Signature watermark, native GitHub in-app updates with SHA-256 & signing verification, and physical Volume Button Shutter & Zoom.
 
           ## Direct Download
           - **Android APK:** [Download RetroGrade.apk](${DIRECT_URL})

@@ -35,6 +35,9 @@ import java.io.FileOutputStream
 import java.util.concurrent.Executor
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicLong
+import java.util.concurrent.atomic.AtomicReference
+import android.os.SystemClock
 
 data class NativeCaptureOutcome(
     val jpegFile: File,
@@ -51,6 +54,8 @@ interface NativeCamera2Callbacks {
     fun onLensFallbackRestricted(lens: PhysicalCameraLens, reason: String)
     fun onSessionConfigurationError(lens: PhysicalCameraLens, error: String) {}
     fun onFlashDiagnosticsUpdated(diagnostics: FlashCaptureDiagnostics) {}
+    fun onEngineStateChanged(state: CameraEngineState) {}
+    fun onTapFocusStatusChanged(telemetry: TapFocusTelemetry) {}
     fun onCameraError(message: String)
 }
 
@@ -90,12 +95,24 @@ class NativeCamera2Engine(
     private var rawImageReader: ImageReader? = null
     private var activePreviewSurface: Surface? = null
 
+    private data class PendingZoomPayload(
+        val zoomMode: CameraZoomMode,
+        val requestedOverallZoom: Float,
+        val sensorRelativeZoom: Float,
+        val useLogicalZoom: Boolean,
+        val selectionReason: String
+    )
+
     private var currentLens: PhysicalCameraLens? = null
     private var currentCharacteristics: CameraCharacteristics? = null
     private var currentActiveArraySize: Rect? = null
     private var currentSensorOrientation: Int = 90
     private var currentIsFrontFacing: Boolean = false
+    private var currentPreviewSize: Size = Size(1280, 960)
     private var currentStillSize: Size? = null
+    private var currentDisplayRotation: Int = Surface.ROTATION_0
+    private var currentRawEnabled: Boolean = false
+    private var currentHeifEnabled: Boolean = false
     private var currentManualControls: ManualCameraControls = ManualCameraControls()
     private var currentFlashMode: CameraFlashMode = CameraFlashMode.OFF
     private var activeFlashOverrides: FlashRequestOverrides? = null
@@ -110,11 +127,36 @@ class NativeCamera2Engine(
     private var currentZoomSelectionReason: String = ""
     private var currentActiveCropRect: Rect? = null
 
+    @Volatile
+    private var _engineState: CameraEngineState = CameraEngineState.INITIALIZING
+    val engineState: CameraEngineState
+        get() = _engineState
+
     private val openGeneration = AtomicInteger(0)
     private val isReleased = AtomicBoolean(false)
     private val isCaptureInFlight = AtomicBoolean(false)
     private val pendingBackgroundTeardown = AtomicBoolean(false)
+    private val pendingZoomPayload = AtomicReference<PendingZoomPayload?>(null)
+    private val tapFocusCounter = AtomicLong(0L)
     private var frameCounter = 0
+
+    // Tap-to-focus & AE metering state (session-scoped, automatically restored to continuous AF)
+    private var activeTapFocusRequestId: Long = 0L
+    private var activeTapFocusStatus: TapFocusStatus = TapFocusStatus.IDLE
+    private var activeTapFocusMetering: Array<MeteringRectangle>? = null
+    private var activeTapFocusFramesSeen: Int = 0
+
+    // Bounded shutter-time AF convergence wait (for non-flash captures when AF is mid-scan)
+    private var pendingAfWaitDirective: FlashSyncDirective.SubmitStillCapture? = null
+    private var pendingAfWaitStartedMs: Long = 0L
+
+    // Smooth logarithmic hardware zoom glide for discrete quick-stop taps (e.g. 1x -> 6x -> 8x)
+    private var zoomGlideStartOverall: Float = 1f
+    private var zoomGlideTargetOverall: Float = 1f
+    private var zoomGlideStartSensorRel: Float = 1f
+    private var zoomGlideTargetSensorRel: Float = 1f
+    private var zoomGlideStep: Int = 0
+    private var zoomGlideTotalSteps: Int = 0
 
     /** True while a CameraDevice or CaptureSession is open. */
     val isCameraActive: Boolean
@@ -145,6 +187,134 @@ class NativeCamera2Engine(
     private var pendingOnError: ((String) -> Unit)? = null
     private var pendingOnShutterCapturing: (() -> Unit)? = null
     private var pendingOnScreenFlashChanged: ((Boolean) -> Unit)? = null
+
+    private val coalescedZoomRunnable = Runnable {
+        val payload = pendingZoomPayload.getAndSet(null) ?: return@Runnable
+        applyCoalescedZoomInternal(payload)
+    }
+
+    private val zoomGlideStepRunnable = object : Runnable {
+        override fun run() {
+            if (zoomGlideTotalSteps <= 0 || zoomGlideStep >= zoomGlideTotalSteps) {
+                zoomGlideTotalSteps = 0
+                return
+            }
+            if (isCaptureInFlight.get()) {
+                snapZoomGlideToTarget()
+                return
+            }
+            zoomGlideStep++
+            val tLinear = (zoomGlideStep.toFloat() / zoomGlideTotalSteps.toFloat()).coerceIn(0f, 1f)
+            // Ease-out cubic in log-space for natural optical zoom feel
+            val eased = 1f - (1f - tLinear) * (1f - tLinear) * (1f - tLinear)
+            val nextOverall = if (zoomGlideStep >= zoomGlideTotalSteps) {
+                zoomGlideTargetOverall
+            } else {
+                lerpLogZoom(zoomGlideStartOverall, zoomGlideTargetOverall, eased)
+            }
+            val nextSensorRel = if (zoomGlideStep >= zoomGlideTotalSteps) {
+                zoomGlideTargetSensorRel
+            } else {
+                lerpLogZoom(zoomGlideStartSensorRel, zoomGlideTargetSensorRel, eased)
+            }
+            currentRequestedOverallZoom = nextOverall
+            currentSensorRelativeZoom = nextSensorRel
+            val session = captureSession
+            val device = cameraDevice
+            val lens = currentLens
+            val surface = activePreviewSurface
+            if (session != null && device != null && lens != null && surface != null) {
+                startRepeatingPreview(session, device, lens, surface)
+            }
+            if (zoomGlideStep < zoomGlideTotalSteps) {
+                cameraHandler?.postDelayed(this, 16L)
+            } else {
+                zoomGlideTotalSteps = 0
+            }
+        }
+    }
+
+    private fun lerpLogZoom(start: Float, end: Float, fraction: Float): Float {
+        val s = start.coerceAtLeast(0.25f)
+        val e = end.coerceAtLeast(0.25f)
+        val ratio = e / s
+        return (s * Math.pow(ratio.toDouble(), fraction.toDouble())).toFloat()
+            .coerceIn(minOf(s, e), maxOf(s, e))
+    }
+
+    private fun cancelZoomGlideInternal() {
+        cameraHandler?.removeCallbacks(zoomGlideStepRunnable)
+        zoomGlideTotalSteps = 0
+        zoomGlideStep = 0
+    }
+
+    private fun snapZoomGlideToTarget() {
+        if (zoomGlideTotalSteps <= 0) return
+        val targetOverall = zoomGlideTargetOverall
+        val targetSensorRel = zoomGlideTargetSensorRel
+        cancelZoomGlideInternal()
+        currentRequestedOverallZoom = targetOverall
+        currentSensorRelativeZoom = targetSensorRel
+    }
+
+    private val tapFocusTimeoutRunnable = Runnable {
+        val reqId = activeTapFocusRequestId
+        if (reqId != 0L && activeTapFocusStatus == TapFocusStatus.FOCUSING) {
+            activeTapFocusStatus = TapFocusStatus.LOCKED_FAILED
+            emitTapFocusTelemetry(
+                TapFocusTelemetry(
+                    requestId = reqId,
+                    status = TapFocusStatus.LOCKED_FAILED,
+                    afState = latestPreview3ATelemetry.afState,
+                    aeState = latestPreview3ATelemetry.aeState,
+                    awbState = latestPreview3ATelemetry.awbState
+                )
+            )
+            if (!isCaptureInFlight.get()) {
+                updateEngineState(CameraEngineState.PREVIEW_READY)
+            }
+            cameraHandler?.removeCallbacks(tapFocusResetRunnable)
+            cameraHandler?.postDelayed(tapFocusResetRunnable, 900L)
+        }
+    }
+
+    private val tapFocusResetRunnable = Runnable {
+        clearTapFocusLockAndResumeContinuousAf(sendCancelTrigger = true)
+    }
+
+    private val shutterAfWaitRunnable = object : Runnable {
+        override fun run() {
+            val directive = pendingAfWaitDirective ?: return
+            if (!isCaptureInFlight.get() || directive.token != pendingCaptureToken) {
+                pendingAfWaitDirective = null
+                return
+            }
+            val lens = currentLens ?: run {
+                pendingAfWaitDirective = null
+                return
+            }
+            val waited = (SystemClock.elapsedRealtime() - pendingAfWaitStartedMs).coerceAtLeast(0L)
+            when (
+                ShutterFocusPolicy.evaluateReadiness(
+                    capabilities = lens.capabilities,
+                    manualControls = currentManualControls,
+                    afState = latestPreview3ATelemetry.afState,
+                    waitedMs = waited
+                )
+            ) {
+                is ShutterAfReadinessDecision.WaitForConvergence -> {
+                    cameraHandler?.postDelayed(this, ShutterFocusPolicy.SHUTTER_AF_POLL_MS)
+                }
+                ShutterAfReadinessDecision.ReadyImmediately,
+                ShutterAfReadinessDecision.TimedOutProceed -> {
+                    pendingAfWaitDirective = null
+                    cameraHandler?.removeCallbacks(this)
+                    submitStillCaptureRequestInternal(directive)
+                }
+            }
+        }
+    }
+
     private val flashMeteringTickRunnable = object : Runnable {
         override fun run() {
             val token = pendingCaptureToken
@@ -176,6 +346,17 @@ class NativeCamera2Engine(
             runCatching { Log.w(TAG, "Background capture grace window elapsed; forcing full camera teardown.") }
             shutdownCameraAndThreadInternal()
         }
+    }
+
+    private fun updateEngineState(next: CameraEngineState) {
+        if (_engineState != next) {
+            _engineState = next
+            postMain { currentCallbacks?.onEngineStateChanged(next) }
+        }
+    }
+
+    private fun emitTapFocusTelemetry(telemetry: TapFocusTelemetry) {
+        postMain { currentCallbacks?.onTapFocusStatusChanged(telemetry) }
     }
 
     private fun ensureCameraThread(): Handler {
@@ -221,6 +402,29 @@ class NativeCamera2Engine(
 
         handler.post {
             if (generation != openGeneration.get() || isReleased.get()) return@post
+            val previousLens = currentLens
+            val existingDevice = cameraDevice
+            val existingSession = captureSession
+            val existingPreviewSurface = activePreviewSurface
+            val requestedRaw = manualControls.captureRawDng && lens.capabilities.supportsRawDng
+            val requestedHeif = Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q &&
+                manualControls.preferHeif &&
+                lens.capabilities.supportsHeif
+            val streamConfigChanged =
+                requestedRaw != currentRawEnabled ||
+                    requestedHeif != currentHeifEnabled ||
+                    displayRotation != currentDisplayRotation ||
+                    performanceProfile != currentPerformanceProfile
+
+            val switchStrategy = CameraSwitchPlanner.planLensSwitch(
+                previousLens = previousLens,
+                targetLens = lens,
+                hasOpenDevice = existingDevice != null,
+                hasActiveSession = existingSession != null,
+                hasMatchingPreviewSurface = existingPreviewSurface?.isValid == true,
+                streamConfigChanged = streamConfigChanged
+            )
+
             currentCallbacks = callbacks
             currentLens = lens
             currentManualControls = manualControls
@@ -228,6 +432,9 @@ class NativeCamera2Engine(
             activeFlashOverrides = null
             latestPreview3ATelemetry = Flash3ATelemetry(activePhysicalCameraId = lens.physicalCameraId)
             currentPerformanceProfile = performanceProfile
+            currentDisplayRotation = displayRotation
+            currentRawEnabled = requestedRaw
+            currentHeifEnabled = requestedHeif
             currentZoomMode = zoomMode
             val maxSensorRel = HybridZoomEngine.maxPermittedSensorRelativeZoom(lens)
             currentRequestedOverallZoom = requestedOverallZoom
@@ -241,17 +448,17 @@ class NativeCamera2Engine(
             currentUseLogicalZoom = useLogicalZoom
             currentZoomSelectionReason = zoomSelectionReason
             currentActiveCropRect = null
-            frameCounter = 0
-            postMain { callbacks.onLensOpening(lens) }
-
-            // Cleanly close previous camera/session first to prevent MAX_CAMERAS_IN_USE crashes
-            closeCameraInternal()
+            cancelZoomGlideInternal()
+            pendingZoomPayload.set(null)
+            handler.removeCallbacks(coalescedZoomRunnable)
+            clearTapFocusStateInternal(notifyIdle = true)
 
             val openChars = runCatching { manager.getCameraCharacteristics(lens.openCameraId) }.getOrNull()
             val physChars = runCatching { manager.getCameraCharacteristics(lens.physicalCameraId) }.getOrNull()
                 ?: openChars
 
             if (openChars == null || physChars == null) {
+                updateEngineState(CameraEngineState.ERROR_RECOVERY)
                 postMain { callbacks.onCameraError("Unable to read characteristics for camera ID ${lens.physicalCameraId}.") }
                 return@post
             }
@@ -270,6 +477,38 @@ class NativeCamera2Engine(
                 lens.facing == CameraFacingKind.FRONT
             }
 
+            // FAST PATH 1: Zero-rebind logical multi-camera optical switch via CONTROL_ZOOM_RATIO
+            if (switchStrategy == LensSwitchStrategy.LIVE_LOGICAL_ZOOM_UPDATE &&
+                existingSession != null &&
+                existingDevice != null &&
+                existingPreviewSurface != null
+            ) {
+                frameCounter = 0
+                postMain {
+                    liveView.updateSensorColorNorm(
+                        lens.colorNormGainR,
+                        lens.colorNormGainG,
+                        lens.colorNormGainB
+                    )
+                }
+                startRepeatingPreview(existingSession, existingDevice, lens, existingPreviewSurface)
+                updateEngineState(CameraEngineState.PREVIEW_READY)
+                val readyStill = currentStillSize ?: lens.capabilities.maxJpegSize ?: Size(1920, 1440)
+                postMain { callbacks.onLensReady(lens, currentPreviewSize, readyStill) }
+                return@post
+            }
+
+            frameCounter = 0
+            updateEngineState(
+                if (previousLens == null) CameraEngineState.INITIALIZING else CameraEngineState.LENS_SWITCHING
+            )
+            postMain {
+                if (previousLens != null) {
+                    liveView.beginLensTransition()
+                }
+                callbacks.onLensOpening(lens)
+            }
+
             val physStreamMap = physChars.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP)
             val openStreamMap = openChars.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP)
 
@@ -281,17 +520,15 @@ class NativeCamera2Engine(
                 profile = performanceProfile,
                 targetAspectRatio = 4f / 3f
             )
+            currentPreviewSize = previewSize
 
             // Still capture resolution is ALWAYS maximum native sensor quality, independent of preview size
-            val useHeif = Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q &&
-                manualControls.preferHeif &&
-                lens.capabilities.supportsHeif
-            val stillFormat = if (useHeif) ImageFormat.HEIC else ImageFormat.JPEG
+            val stillFormat = if (requestedHeif) ImageFormat.HEIC else ImageFormat.JPEG
             val stillChoices = physStreamMap?.getOutputSizes(stillFormat)?.toList().orEmpty()
                 .ifEmpty { physStreamMap?.getOutputSizes(ImageFormat.JPEG)?.toList().orEmpty() }
                 .ifEmpty { openStreamMap?.getOutputSizes(stillFormat)?.toList().orEmpty() }
                 .ifEmpty { openStreamMap?.getOutputSizes(ImageFormat.JPEG)?.toList().orEmpty() }
-            val actualStillFormat = if (stillChoices.isNotEmpty() && useHeif &&
+            val actualStillFormat = if (stillChoices.isNotEmpty() && requestedHeif &&
                 (physStreamMap?.getOutputSizes(ImageFormat.HEIC)?.isNotEmpty() == true ||
                     openStreamMap?.getOutputSizes(ImageFormat.HEIC)?.isNotEmpty() == true)
             ) {
@@ -306,14 +543,14 @@ class NativeCamera2Engine(
             runCatching {
                 Log.i(
                     TAG,
-                    "Opening lens=${lens.summaryTitle} openId=${lens.openCameraId} physId=${lens.physicalCameraId} " +
-                        "routing=${lens.routingMode} sensorOrient=$resolvedSensorOrientation front=$currentIsFrontFacing " +
+                    "Opening lens=${lens.summaryTitle} strategy=$switchStrategy openId=${lens.openCameraId} " +
+                        "physId=${lens.physicalCameraId} routing=${lens.routingMode} " +
+                        "sensorOrient=$resolvedSensorOrientation front=$currentIsFrontFacing " +
                         "preview=${previewSize.width}x${previewSize.height} still=${stillSize.width}x${stillSize.height}"
                 )
             }
 
-            val enableRaw = manualControls.captureRawDng && lens.capabilities.supportsRawDng
-            val rawSize = if (enableRaw) {
+            val rawSize = if (requestedRaw) {
                 DeviceCompatibilityLayer.selectMaxStillCaptureSize(
                     streamMap?.getOutputSizes(ImageFormat.RAW_SENSOR)?.toList().orEmpty()
                 )
@@ -329,6 +566,50 @@ class NativeCamera2Engine(
                     lens.colorNormGainB
                 )
             }
+
+            // FAST PATH 2: Reuse open CameraDevice (same openCameraId), reconfigure CaptureSession only
+            if (switchStrategy == LensSwitchStrategy.REUSE_CAMERA_DEVICE_NEW_SESSION && existingDevice != null) {
+                closeSessionOnlyInternal()
+                liveView.attachCamera2Target(
+                    bufferWidth = previewSize.width,
+                    bufferHeight = previewSize.height,
+                    sensorOrientation = resolvedSensorOrientation,
+                    displayRotation = displayRotation
+                ) { previewSurface ->
+                    handler.post {
+                        if (generation != openGeneration.get() || isReleased.get()) return@post
+                        val activeDevice = cameraDevice
+                        activePreviewSurface = previewSurface
+                        if (activeDevice === existingDevice) {
+                            createCaptureSessionInternal(
+                                device = activeDevice,
+                                lens = lens,
+                                previewSurface = previewSurface,
+                                previewSize = previewSize,
+                                stillSize = stillSize,
+                                stillFormat = actualStillFormat,
+                                rawSize = rawSize,
+                                generation = generation
+                            )
+                        } else {
+                            openCameraDeviceInternal(
+                                manager = manager,
+                                lens = lens,
+                                previewSurface = previewSurface,
+                                previewSize = previewSize,
+                                stillSize = stillSize,
+                                stillFormat = actualStillFormat,
+                                rawSize = rawSize,
+                                generation = generation
+                            )
+                        }
+                    }
+                }
+                return@post
+            }
+
+            // STANDARD PATH: Cleanly close previous camera/session first to prevent MAX_CAMERAS_IN_USE crashes
+            closeCameraInternal()
 
             // Wait for TextureView's HWUI-managed SurfaceTexture to be ready at the exact preview size
             liveView.attachCamera2Target(
@@ -514,6 +795,7 @@ class NativeCamera2Engine(
                     Log.i(TAG, "CaptureSession configured for openId=${lens.openCameraId} physId=${lens.physicalCameraId} (${lens.routingMode})")
                 }
                 startRepeatingPreview(session, device, lens, previewSurface)
+                updateEngineState(CameraEngineState.PREVIEW_READY)
                 postMain { currentCallbacks?.onLensReady(lens, previewSize, stillSize) }
             }
 
@@ -680,7 +962,14 @@ class NativeCamera2Engine(
             builder.set(CaptureRequest.LENS_FOCAL_LENGTH, clamped)
         }
 
-        // 2. Optical Image Stabilization (OIS) when supported
+        // 2. Optical Image Stabilization (OIS) when supported + explicit EIS OFF for still photography
+        //    so OIS and EIS never conflict and digital video stabilization never crops still frames.
+        if (caps.supportsVideoStabilization) {
+            builder.set(
+                CaptureRequest.CONTROL_VIDEO_STABILIZATION_MODE,
+                CameraMetadata.CONTROL_VIDEO_STABILIZATION_MODE_OFF
+            )
+        }
         if (caps.supportsOis) {
             builder.set(
                 CaptureRequest.LENS_OPTICAL_STABILIZATION_MODE,
@@ -689,11 +978,21 @@ class NativeCamera2Engine(
             )
         }
 
-        // 3. Focus (Manual Focus vs Continuous Picture AF)
+        // 3. Focus & Metering Regions (Manual Focus vs Active Tap-to-Focus vs Continuous Picture AF)
+        val activeTapMetering = activeTapFocusMetering
+        val preserveTapFocusLock = activeTapFocusRequestId != 0L &&
+            activeTapMetering != null &&
+            controls.manualFocusNormalized == null &&
+            caps.supportsAutofocus
+
         if (controls.manualFocusNormalized != null && caps.supportsManualFocus) {
             builder.set(CaptureRequest.CONTROL_AF_MODE, CameraMetadata.CONTROL_AF_MODE_OFF)
             val diopters = (controls.manualFocusNormalized.coerceIn(0f, 1f)) * caps.minFocusDistanceDiopters
             builder.set(CaptureRequest.LENS_FOCUS_DISTANCE, diopters)
+        } else if (preserveTapFocusLock) {
+            builder.set(CaptureRequest.CONTROL_AF_MODE, CameraMetadata.CONTROL_AF_MODE_AUTO)
+            builder.set(CaptureRequest.CONTROL_AF_REGIONS, activeTapMetering)
+            builder.set(CaptureRequest.CONTROL_AE_REGIONS, activeTapMetering)
         } else if (caps.supportsAutofocus) {
             builder.set(CaptureRequest.CONTROL_AF_MODE, CameraMetadata.CONTROL_AF_MODE_CONTINUOUS_PICTURE)
         }
@@ -828,6 +1127,63 @@ class NativeCamera2Engine(
             val telemetry = extractFlash3ATelemetry(result)
             latestPreview3ATelemetry = telemetry
 
+            // Track real hardware tap-to-focus convergence from CaptureResult.CONTROL_AF_STATE
+            if (activeTapFocusRequestId != 0L && activeTapFocusStatus == TapFocusStatus.FOCUSING) {
+                activeTapFocusFramesSeen++
+                val terminalStatus = ShutterFocusPolicy.classifyTapFocusResult(telemetry.afState)
+                // Require at least 2 frames after trigger so stale pre-tap PASSIVE_FOCUSED results don't false-lock
+                if (terminalStatus != null && activeTapFocusFramesSeen >= 2) {
+                    activeTapFocusStatus = terminalStatus
+                    cameraHandler?.removeCallbacks(tapFocusTimeoutRunnable)
+                    emitTapFocusTelemetry(
+                        TapFocusTelemetry(
+                            requestId = activeTapFocusRequestId,
+                            status = terminalStatus,
+                            afState = telemetry.afState,
+                            aeState = telemetry.aeState,
+                            awbState = telemetry.awbState
+                        )
+                    )
+                    if (!isCaptureInFlight.get()) {
+                        updateEngineState(
+                            if (terminalStatus == TapFocusStatus.LOCKED_SUCCESS) {
+                                CameraEngineState.FOCUS_LOCKED
+                            } else {
+                                CameraEngineState.PREVIEW_READY
+                            }
+                        )
+                    }
+                    cameraHandler?.removeCallbacks(tapFocusResetRunnable)
+                    val holdMs = if (terminalStatus == TapFocusStatus.LOCKED_SUCCESS) {
+                        ShutterFocusPolicy.TAP_FOCUS_HOLD_MS
+                    } else {
+                        1_000L
+                    }
+                    cameraHandler?.postDelayed(tapFocusResetRunnable, holdMs)
+                }
+            }
+
+            // If a non-flash still capture is briefly waiting for in-progress AF scan convergence,
+            // fire the instant AF converges without waiting for the next polling tick.
+            val waitingDirective = pendingAfWaitDirective
+            if (waitingDirective != null && isCaptureInFlight.get() && waitingDirective.token == pendingCaptureToken) {
+                val lens = currentLens
+                if (lens != null) {
+                    val waited = (SystemClock.elapsedRealtime() - pendingAfWaitStartedMs).coerceAtLeast(0L)
+                    val decision = ShutterFocusPolicy.evaluateReadiness(
+                        capabilities = lens.capabilities,
+                        manualControls = currentManualControls,
+                        afState = telemetry.afState,
+                        waitedMs = waited
+                    )
+                    if (decision !is ShutterAfReadinessDecision.WaitForConvergence) {
+                        pendingAfWaitDirective = null
+                        cameraHandler?.removeCallbacks(shutterAfWaitRunnable)
+                        submitStillCaptureRequestInternal(waitingDirective)
+                    }
+                }
+            }
+
             // Drive capture-synchronized flash metering & 3A convergence directly from live CaptureResult
             val activeToken = pendingCaptureToken
             if (isCaptureInFlight.get() && activeToken != 0L && flashSyncController.isBusy) {
@@ -876,6 +1232,9 @@ class NativeCamera2Engine(
     fun updateControls(controls: ManualCameraControls, flashMode: CameraFlashMode) {
         val handler = cameraHandler ?: return
         handler.post {
+            if (controls.manualFocusNormalized != null && activeTapFocusRequestId != 0L) {
+                clearTapFocusStateInternal(notifyIdle = true)
+            }
             currentManualControls = controls
             currentFlashMode = flashMode
             // Never interrupt an active flash metering/capture sequence with a preview refresh
@@ -889,8 +1248,9 @@ class NativeCamera2Engine(
     }
 
     /**
-     * Live-updates hybrid/digital zoom ratio on the currently open physical or logical sensor
-     * without recreating the CameraCaptureSession, keeping preview FPS smooth and responsive.
+     * Coalesced live update of hybrid/digital zoom ratio on the currently open sensor
+     * without recreating the CameraCaptureSession or resetting continuous AF / AE / AWB.
+     * Rapid pinch gestures coalesce cleanly onto the latest zoom ratio to keep preview FPS fluid.
      */
     fun updateZoom(
         zoomMode: CameraZoomMode,
@@ -900,42 +1260,103 @@ class NativeCamera2Engine(
         selectionReason: String = ""
     ) {
         val handler = cameraHandler ?: return
-        handler.post {
-            val activeLens = currentLens
-            val maxSensorRel = activeLens?.let { HybridZoomEngine.maxPermittedSensorRelativeZoom(it) }
-                ?: HybridZoomEngine.MAX_OVERALL_ZOOM
-            val clampedOverall = requestedOverallZoom
-                .takeIf { it.isFinite() && it > 0f }
-                ?.coerceAtMost(HybridZoomEngine.MAX_OVERALL_ZOOM)
-                ?: 1f
-            val clampedSensorRel = sensorRelativeZoom
-                .takeIf { it.isFinite() && it > 0f }
-                ?.coerceAtMost(maxSensorRel)
-                ?: 1f
-            val zoomUnchanged = currentZoomMode == zoomMode &&
-                kotlin.math.abs(currentRequestedOverallZoom - clampedOverall) < 0.002f &&
-                kotlin.math.abs(currentSensorRelativeZoom - clampedSensorRel) < 0.002f &&
-                currentUseLogicalZoom == useLogicalZoom
-            currentZoomMode = zoomMode
+        pendingZoomPayload.set(
+            PendingZoomPayload(
+                zoomMode = zoomMode,
+                requestedOverallZoom = requestedOverallZoom,
+                sensorRelativeZoom = sensorRelativeZoom,
+                useLogicalZoom = useLogicalZoom,
+                selectionReason = selectionReason
+            )
+        )
+        handler.removeCallbacks(coalescedZoomRunnable)
+        handler.post(coalescedZoomRunnable)
+    }
+
+    private fun applyCoalescedZoomInternal(payload: PendingZoomPayload) {
+        val activeLens = currentLens
+        val maxSensorRel = activeLens?.let { HybridZoomEngine.maxPermittedSensorRelativeZoom(it) }
+            ?: HybridZoomEngine.MAX_OVERALL_ZOOM
+        val clampedOverall = payload.requestedOverallZoom
+            .takeIf { it.isFinite() && it > 0f }
+            ?.coerceAtMost(HybridZoomEngine.MAX_OVERALL_ZOOM)
+            ?: 1f
+        val clampedSensorRel = payload.sensorRelativeZoom
+            .takeIf { it.isFinite() && it > 0f }
+            ?.coerceAtMost(maxSensorRel)
+            ?: 1f
+        val prevOverall = currentRequestedOverallZoom
+        val prevSensorRel = currentSensorRelativeZoom
+        val zoomUnchanged = currentZoomMode == payload.zoomMode &&
+            kotlin.math.abs(prevOverall - clampedOverall) < 0.002f &&
+            kotlin.math.abs(prevSensorRel - clampedSensorRel) < 0.002f &&
+            currentUseLogicalZoom == payload.useLogicalZoom
+        currentZoomMode = payload.zoomMode
+        currentUseLogicalZoom = payload.useLogicalZoom
+        currentZoomSelectionReason = payload.selectionReason
+        if (zoomUnchanged) return
+        if (isCaptureInFlight.get() && flashSyncController.isBusy) {
             currentRequestedOverallZoom = clampedOverall
             currentSensorRelativeZoom = clampedSensorRel
-            currentUseLogicalZoom = useLogicalZoom
-            currentZoomSelectionReason = selectionReason
-            if (zoomUnchanged) return@post
-            if (isCaptureInFlight.get() && flashSyncController.isBusy) return@post
-            val session = captureSession ?: return@post
-            val device = cameraDevice ?: return@post
-            val lens = activeLens ?: return@post
-            val surface = activePreviewSurface ?: return@post
-            startRepeatingPreview(session, device, lens, surface)
+            return
         }
+        val session = captureSession ?: run {
+            currentRequestedOverallZoom = clampedOverall
+            currentSensorRelativeZoom = clampedSensorRel
+            return
+        }
+        val device = cameraDevice ?: run {
+            currentRequestedOverallZoom = clampedOverall
+            currentSensorRelativeZoom = clampedSensorRel
+            return
+        }
+        val lens = activeLens ?: run {
+            currentRequestedOverallZoom = clampedOverall
+            currentSensorRelativeZoom = clampedSensorRel
+            return
+        }
+        val surface = activePreviewSurface ?: run {
+            currentRequestedOverallZoom = clampedOverall
+            currentSensorRelativeZoom = clampedSensorRel
+            return
+        }
+
+        // Smooth logarithmic glide for discrete quick-stop jumps (>= 28% magnification jump);
+        // continuous pinch gestures (small incremental steps) apply directly with zero added latency.
+        val relativeJump = kotlin.math.abs(clampedOverall - prevOverall) / prevOverall.coerceAtLeast(0.5f)
+        if (relativeJump >= 0.28f && payload.zoomMode == CameraZoomMode.SMART_HYBRID && !isCaptureInFlight.get()) {
+            cancelZoomGlideInternal()
+            zoomGlideStartOverall = prevOverall
+            zoomGlideTargetOverall = clampedOverall
+            zoomGlideStartSensorRel = prevSensorRel
+            zoomGlideTargetSensorRel = clampedSensorRel
+            zoomGlideStep = 0
+            zoomGlideTotalSteps = 6
+            cameraHandler?.post(zoomGlideStepRunnable)
+            return
+        }
+
+        cancelZoomGlideInternal()
+        currentRequestedOverallZoom = clampedOverall
+        currentSensorRelativeZoom = clampedSensorRel
+        startRepeatingPreview(session, device, lens, surface)
     }
 
     /**
-     * Hardware tap-to-focus & AE metering mapped directly inside the active sensor crop region
-     * so focus coordinates stay accurate across both native optical and digital/hybrid zoom.
+     * Hardware tap-to-focus & AE metering mapped accurately through viewfinder aspect-ratio crop,
+     * display rotation, sensor orientation, front-camera mirroring, and active zoom crop region.
+     *
+     * Cancels obsolete overlapping focus triggers, keeps metering regions active while focusing,
+     * reports honest hardware AF convergence via [NativeCamera2Callbacks.onTapFocusStatusChanged],
+     * and smoothly returns to `CONTROL_AF_MODE_CONTINUOUS_PICTURE` after holding lock.
      */
-    fun triggerTapToFocus(normalizedX: Float, normalizedY: Float) {
+    fun triggerTapToFocus(
+        tapX: Float,
+        tapY: Float,
+        viewWidth: Int,
+        viewHeight: Int,
+        isPreviewHorizontallyFlipped: Boolean = false
+    ) {
         val handler = cameraHandler ?: return
         handler.post {
             val session = captureSession ?: return@post
@@ -944,35 +1365,126 @@ class NativeCamera2Engine(
             val surface = activePreviewSurface ?: return@post
             val activeBounds = currentActiveCropRect ?: currentActiveArraySize ?: return@post
             if (!lens.capabilities.supportsTapToFocus) return@post
+            if (isCaptureInFlight.get()) return@post
 
-            val nx = normalizedX.coerceIn(0.05f, 0.95f)
-            val ny = normalizedY.coerceIn(0.05f, 0.95f)
-            val cx = (activeBounds.left + nx * activeBounds.width()).toInt()
-            val cy = (activeBounds.top + ny * activeBounds.height()).toInt()
-            val halfW = (activeBounds.width() * 0.08f).toInt().coerceAtLeast(32)
-            val halfH = (activeBounds.height() * 0.08f).toInt().coerceAtLeast(32)
-
-            val meterRect = Rect(
-                (cx - halfW).coerceIn(activeBounds.left, activeBounds.right - 1),
-                (cy - halfH).coerceIn(activeBounds.top, activeBounds.bottom - 1),
-                (cx + halfW).coerceIn(activeBounds.left + 1, activeBounds.right),
-                (cy + halfH).coerceIn(activeBounds.top + 1, activeBounds.bottom)
+            val meterRect = CameraFocusCoordinateMapper.mapViewTapToSensorRect(
+                tapX = tapX,
+                tapY = tapY,
+                viewWidth = viewWidth,
+                viewHeight = viewHeight,
+                bufferWidth = currentPreviewSize.width,
+                bufferHeight = currentPreviewSize.height,
+                sensorOrientation = currentSensorOrientation,
+                displayRotation = currentDisplayRotation,
+                isFrontFacing = currentIsFrontFacing,
+                isPreviewHorizontallyFlipped = isPreviewHorizontallyFlipped,
+                activeSensorBounds = activeBounds
             )
             val metering = arrayOf(MeteringRectangle(meterRect, MeteringRectangle.METERING_WEIGHT_MAX - 1))
 
+            // Cancel any previous focus timers and obsolete AF trigger before issuing the new request
+            handler.removeCallbacks(tapFocusTimeoutRunnable)
+            handler.removeCallbacks(tapFocusResetRunnable)
+            val hadPreviousTap = activeTapFocusRequestId != 0L
+            val requestId = tapFocusCounter.incrementAndGet()
+            activeTapFocusRequestId = requestId
+            activeTapFocusStatus = TapFocusStatus.FOCUSING
+            activeTapFocusMetering = metering
+            activeTapFocusFramesSeen = 0
+            // Exiting manual focus cleanly if user explicitly tapped to focus
+            if (currentManualControls.manualFocusNormalized != null) {
+                currentManualControls = currentManualControls.copy(manualFocusNormalized = null)
+            }
+
+            updateEngineState(CameraEngineState.FOCUSING)
+            emitTapFocusTelemetry(
+                TapFocusTelemetry(
+                    requestId = requestId,
+                    status = TapFocusStatus.FOCUSING,
+                    afState = latestPreview3ATelemetry.afState,
+                    aeState = latestPreview3ATelemetry.aeState,
+                    awbState = latestPreview3ATelemetry.awbState
+                )
+            )
+
             runCatching {
+                if (hadPreviousTap) {
+                    val cancelBuilder = device.createCaptureRequest(CameraDevice.TEMPLATE_PREVIEW).apply {
+                        addTarget(surface)
+                        applyHardwareRequestControls(this, lens, currentManualControls, isStillCapture = false)
+                        set(CaptureRequest.CONTROL_AF_TRIGGER, CameraMetadata.CONTROL_AF_TRIGGER_CANCEL)
+                    }
+                    session.capture(cancelBuilder.build(), null, handler)
+                }
+
+                // 1. Update repeating preview so CONTROL_AF_REGIONS + CONTROL_AE_REGIONS + AF_MODE_AUTO persist
+                startRepeatingPreview(session, device, lens, surface)
+
+                // 2. Submit single-shot AF start trigger targeting the exact mapped metering rectangle
                 val triggerBuilder = device.createCaptureRequest(CameraDevice.TEMPLATE_PREVIEW).apply {
                     addTarget(surface)
-                    applyHardwareRequestControls(this, lens, currentManualControls.copy(manualFocusNormalized = null), isStillCapture = false)
+                    applyHardwareRequestControls(this, lens, currentManualControls, isStillCapture = false)
                     set(CaptureRequest.CONTROL_AF_REGIONS, metering)
                     set(CaptureRequest.CONTROL_AE_REGIONS, metering)
                     set(CaptureRequest.CONTROL_AF_MODE, CameraMetadata.CONTROL_AF_MODE_AUTO)
                     set(CaptureRequest.CONTROL_AF_TRIGGER, CameraMetadata.CONTROL_AF_TRIGGER_START)
+                    setTag(requestId)
                 }
                 session.capture(triggerBuilder.build(), null, handler)
-                startRepeatingPreview(session, device, lens, surface)
+                handler.postDelayed(tapFocusTimeoutRunnable, ShutterFocusPolicy.TAP_FOCUS_TIMEOUT_MS)
+            }.onFailure {
+                clearTapFocusStateInternal(notifyIdle = true)
+                updateEngineState(CameraEngineState.PREVIEW_READY)
             }
         }
+    }
+
+    /** Backwards-compatible normalized coordinate overload. */
+    fun triggerTapToFocus(normalizedX: Float, normalizedY: Float) {
+        triggerTapToFocus(
+            tapX = normalizedX.coerceIn(0f, 1f) * 1000f,
+            tapY = normalizedY.coerceIn(0f, 1f) * 1000f,
+            viewWidth = 1000,
+            viewHeight = 1000,
+            isPreviewHorizontallyFlipped = false
+        )
+    }
+
+    private fun clearTapFocusStateInternal(notifyIdle: Boolean) {
+        cameraHandler?.removeCallbacks(tapFocusTimeoutRunnable)
+        cameraHandler?.removeCallbacks(tapFocusResetRunnable)
+        val prevId = activeTapFocusRequestId
+        activeTapFocusRequestId = 0L
+        activeTapFocusStatus = TapFocusStatus.IDLE
+        activeTapFocusMetering = null
+        activeTapFocusFramesSeen = 0
+        if (notifyIdle && prevId != 0L) {
+            emitTapFocusTelemetry(TapFocusTelemetry(requestId = prevId, status = TapFocusStatus.IDLE))
+        }
+    }
+
+    private fun clearTapFocusLockAndResumeContinuousAf(sendCancelTrigger: Boolean) {
+        val hadActive = activeTapFocusRequestId != 0L
+        clearTapFocusStateInternal(notifyIdle = true)
+        if (!hadActive || isCaptureInFlight.get()) return
+        val session = captureSession ?: return
+        val device = cameraDevice ?: return
+        val lens = currentLens ?: return
+        val surface = activePreviewSurface ?: return
+        val handler = cameraHandler ?: return
+
+        if (sendCancelTrigger && lens.capabilities.supportsAutofocus && currentManualControls.manualFocusNormalized == null) {
+            runCatching {
+                val cancelBuilder = device.createCaptureRequest(CameraDevice.TEMPLATE_PREVIEW).apply {
+                    addTarget(surface)
+                    applyHardwareRequestControls(this, lens, currentManualControls, isStillCapture = false)
+                    set(CaptureRequest.CONTROL_AF_TRIGGER, CameraMetadata.CONTROL_AF_TRIGGER_CANCEL)
+                }
+                session.capture(cancelBuilder.build(), null, handler)
+            }
+        }
+        startRepeatingPreview(session, device, lens, surface)
+        updateEngineState(CameraEngineState.PREVIEW_READY)
     }
 
     /**
@@ -1011,6 +1523,8 @@ class NativeCamera2Engine(
                 postMain { onError("Camera is still initializing. Please try again.") }
                 return@post
             }
+            // If a quick-stop zoom glide is still finishing, snap immediately to final target magnification
+            snapZoomGlideToTarget()
 
             currentFlashMode = flashMode
             pendingCaptureFile = outputFile
@@ -1075,6 +1589,7 @@ class NativeCamera2Engine(
                     abortPendingCapture("Camera session closed before flash activation.")
                     return
                 }
+                updateEngineState(CameraEngineState.EXPOSURE_METERING)
                 activeFlashOverrides = directive.overrides
                 if (directive.enableScreenFlash) {
                     val cb = pendingOnScreenFlashChanged
@@ -1090,6 +1605,7 @@ class NativeCamera2Engine(
                     abortPendingCapture("Camera session closed during flash metering.")
                     return
                 }
+                updateEngineState(CameraEngineState.EXPOSURE_METERING)
                 activeFlashOverrides = directive.overrides
                 startRepeatingPreview(session, device, lens, previewSurface, directive.overrides)
 
@@ -1145,77 +1661,26 @@ class NativeCamera2Engine(
                     abortPendingCapture("Camera not ready for still capture.")
                     return
                 }
-                activeFlashOverrides = directive.overrides
-                // Lock converged 3A on the repeating preview stream during still transfer if supported
-                if (directive.lock3ABeforeStill && previewSurface != null) {
-                    startRepeatingPreview(session, device, lens, previewSurface, directive.overrides)
-                }
-
-                val shutterCallback = pendingOnShutterCapturing
-                postMain { shutterCallback?.invoke() }
-
-                try {
-                    val stillBuilder = device.createCaptureRequest(CameraDevice.TEMPLATE_STILL_CAPTURE).apply {
-                        addTarget(stillSurface)
-                        rawImageReader?.surface?.let { addTarget(it) }
-                        applyHardwareRequestControls(
-                            builder = this,
-                            lens = lens,
-                            controls = currentManualControls,
-                            isStillCapture = true,
-                            flashOverrides = directive.overrides
-                        )
-                        set(CaptureRequest.JPEG_QUALITY, 96.toByte())
-                        set(CaptureRequest.JPEG_ORIENTATION, pendingJpegRotation)
-                        setTag(directive.token)
-                    }
-
-                    session.capture(
-                        stillBuilder.build(),
-                        object : CameraCaptureSession.CaptureCallback() {
-                            override fun onCaptureCompleted(
-                                session: CameraCaptureSession,
-                                request: CaptureRequest,
-                                result: TotalCaptureResult
-                            ) {
-                                val reqToken = request.tag as? Long ?: directive.token
-                                if (reqToken != pendingCaptureToken) return
-                                val resultTelemetry = extractFlash3ATelemetry(result)
-                                // IMMEDIATELY release continuous flash illumination right here,
-                                // BEFORE slow JPEG disk I/O, EXIF stamping, DNG write, or film grading!
-                                val releaseDirective = flashSyncController.onSensorCaptureCompleted(
-                                    token = reqToken,
-                                    resultTelemetry = resultTelemetry
-                                )
-                                executeFlashDirective(releaseDirective)
-                                pendingCaptureResult = result
-                                tryFinalizePendingCapture()
-                            }
-
-                            override fun onCaptureFailed(
-                                session: CameraCaptureSession,
-                                request: CaptureRequest,
-                                failure: CaptureFailure
-                            ) {
-                                val reqToken = request.tag as? Long ?: directive.token
-                                if (reqToken != pendingCaptureToken) return
-                                abortPendingCapture("Capture failed (HAL reason ${failure.reason}).")
-                            }
-
-                            override fun onCaptureSequenceAborted(
-                                session: CameraCaptureSession,
-                                sequenceId: Int
-                            ) {
-                                if (isCaptureInFlight.get() && pendingCaptureToken == directive.token) {
-                                    abortPendingCapture("Capture sequence aborted by camera hardware.")
-                                }
-                            }
-                        },
-                        handler
+                // For non-flash captures, if continuous/tap AF is actively mid-scan, wait up to a short
+                // bounded timeout (<= 450ms) for focus convergence before releasing the shutter.
+                // Already-converged, fixed-focus, manual-focus, and flash-metered shots fire immediately.
+                if (flashSyncController.activeStrategy == FlashExecutionStrategy.NO_FLASH) {
+                    val afDecision = ShutterFocusPolicy.evaluateReadiness(
+                        capabilities = lens.capabilities,
+                        manualControls = currentManualControls,
+                        afState = latestPreview3ATelemetry.afState,
+                        waitedMs = 0L
                     )
-                } catch (e: Exception) {
-                    abortPendingCapture("Capture failed: ${e.localizedMessage ?: "unknown error"}")
+                    if (afDecision is ShutterAfReadinessDecision.WaitForConvergence) {
+                        updateEngineState(CameraEngineState.FOCUSING)
+                        pendingAfWaitDirective = directive
+                        pendingAfWaitStartedMs = SystemClock.elapsedRealtime()
+                        handler.removeCallbacks(shutterAfWaitRunnable)
+                        handler.postDelayed(shutterAfWaitRunnable, ShutterFocusPolicy.SHUTTER_AF_POLL_MS)
+                        return
+                    }
                 }
+                submitStillCaptureRequestInternal(directive)
             }
 
             is FlashSyncDirective.ReleaseFlashAndRestorePreview -> {
@@ -1234,6 +1699,93 @@ class NativeCamera2Engine(
                 )
                 abortPendingCapture(directive.reason)
             }
+        }
+    }
+
+    private fun submitStillCaptureRequestInternal(directive: FlashSyncDirective.SubmitStillCapture) {
+        val handler = cameraHandler ?: return
+        val session = captureSession
+        val device = cameraDevice
+        val lens = currentLens
+        val previewSurface = activePreviewSurface
+        val stillSurface = stillImageReader?.surface
+        if (session == null || device == null || lens == null || stillSurface == null) {
+            abortPendingCapture("Camera not ready for still capture.")
+            return
+        }
+
+        updateEngineState(CameraEngineState.CAPTURING)
+        activeFlashOverrides = directive.overrides
+        // Lock converged 3A on the repeating preview stream during still transfer if supported
+        if (directive.lock3ABeforeStill && previewSurface != null) {
+            startRepeatingPreview(session, device, lens, previewSurface, directive.overrides)
+        }
+
+        val shutterCallback = pendingOnShutterCapturing
+        postMain { shutterCallback?.invoke() }
+
+        try {
+            val stillBuilder = device.createCaptureRequest(CameraDevice.TEMPLATE_STILL_CAPTURE).apply {
+                addTarget(stillSurface)
+                rawImageReader?.surface?.let { addTarget(it) }
+                applyHardwareRequestControls(
+                    builder = this,
+                    lens = lens,
+                    controls = currentManualControls,
+                    isStillCapture = true,
+                    flashOverrides = directive.overrides
+                )
+                set(CaptureRequest.JPEG_QUALITY, 96.toByte())
+                set(CaptureRequest.JPEG_ORIENTATION, pendingJpegRotation)
+                setTag(directive.token)
+            }
+
+            session.capture(
+                stillBuilder.build(),
+                object : CameraCaptureSession.CaptureCallback() {
+                    override fun onCaptureCompleted(
+                        session: CameraCaptureSession,
+                        request: CaptureRequest,
+                        result: TotalCaptureResult
+                    ) {
+                        val reqToken = request.tag as? Long ?: directive.token
+                        if (reqToken != pendingCaptureToken) return
+                        updateEngineState(CameraEngineState.PROCESSING)
+                        val resultTelemetry = extractFlash3ATelemetry(result)
+                        // IMMEDIATELY release continuous flash illumination right here,
+                        // BEFORE slow JPEG disk I/O, EXIF stamping, DNG write, or film grading!
+                        val releaseDirective = flashSyncController.onSensorCaptureCompleted(
+                            token = reqToken,
+                            resultTelemetry = resultTelemetry
+                        )
+                        executeFlashDirective(releaseDirective)
+                        pendingCaptureResult = result
+                        tryFinalizePendingCapture()
+                    }
+
+                    override fun onCaptureFailed(
+                        session: CameraCaptureSession,
+                        request: CaptureRequest,
+                        failure: CaptureFailure
+                    ) {
+                        val reqToken = request.tag as? Long ?: directive.token
+                        if (reqToken != pendingCaptureToken) return
+                        abortPendingCapture("Capture failed (HAL reason ${failure.reason}).")
+                    }
+
+                    override fun onCaptureSequenceAborted(
+                        session: CameraCaptureSession,
+                        sequenceId: Int
+                    ) {
+                        if (isCaptureInFlight.get() && pendingCaptureToken == directive.token) {
+                            abortPendingCapture("Capture sequence aborted by camera hardware.")
+                        }
+                    }
+                },
+                handler
+            )
+        } catch (e: Exception) {
+            abortPendingCapture("Capture failed: ${e.localizedMessage ?: "unknown error"}")
         }
     }
 
@@ -1384,6 +1936,9 @@ class NativeCamera2Engine(
             pendingOnShutterCapturing = null
             pendingOnScreenFlashChanged = null
             isCaptureInFlight.set(false)
+            if (!pendingBackgroundTeardown.get()) {
+                updateEngineState(CameraEngineState.PREVIEW_READY)
+            }
             postMain {
                 currentCallbacks?.onVerificationUpdated(verification)
                 currentCallbacks?.onFlashDiagnosticsUpdated(flashDiag)
@@ -1423,6 +1978,8 @@ class NativeCamera2Engine(
     private fun abortPendingCapture(message: String) {
         cameraHandler?.removeCallbacks(captureTimeoutRunnable)
         cameraHandler?.removeCallbacks(flashMeteringTickRunnable)
+        cameraHandler?.removeCallbacks(shutterAfWaitRunnable)
+        pendingAfWaitDirective = null
         val token = pendingCaptureToken
         val hadScreenFlash = flashSyncController.isScreenFlashActive
         val hadIllumination = flashSyncController.isContinuousIlluminationActive || activeFlashOverrides != null
@@ -1456,6 +2013,13 @@ class NativeCamera2Engine(
         pendingOnShutterCapturing = null
         pendingOnScreenFlashChanged = null
         isCaptureInFlight.set(false)
+        updateEngineState(
+            if (captureSession != null && !pendingBackgroundTeardown.get()) {
+                CameraEngineState.PREVIEW_READY
+            } else {
+                CameraEngineState.ERROR_RECOVERY
+            }
+        )
         postMain {
             currentCallbacks?.onFlashDiagnosticsUpdated(flashDiag)
             onError?.invoke(message)
@@ -1529,14 +2093,19 @@ class NativeCamera2Engine(
         runCatching { thread?.quitSafely() }
     }
 
-    private fun closeCameraInternal() {
+    private fun closeSessionOnlyInternal() {
         cameraHandler?.removeCallbacks(flashMeteringTickRunnable)
         cameraHandler?.removeCallbacks(captureTimeoutRunnable)
-        cameraHandler?.removeCallbacks(backgroundGraceRunnable)
+        cameraHandler?.removeCallbacks(shutterAfWaitRunnable)
+        cameraHandler?.removeCallbacks(coalescedZoomRunnable)
+        cancelZoomGlideInternal()
+        pendingZoomPayload.set(null)
+        pendingAfWaitDirective = null
+        clearTapFocusStateInternal(notifyIdle = true)
 
         if (activeFlashOverrides != null || flashSyncController.isContinuousIlluminationActive || flashSyncController.isScreenFlashActive) {
             val hadScreen = flashSyncController.isScreenFlashActive
-            flashSyncController.onErrorOrCancelled("Camera session closed")
+            flashSyncController.onErrorOrCancelled("Camera session reconfigured")
             releaseFlashHardwareImmediate(
                 cancelTriggers = false,
                 disableScreenFlash = hadScreen,
@@ -1544,15 +2113,12 @@ class NativeCamera2Engine(
             )
         } else {
             activeFlashOverrides = null
-            flashSyncController.onErrorOrCancelled("Camera session closed")
+            flashSyncController.onErrorOrCancelled("Camera session reconfigured")
         }
 
         runCatching { captureSession?.stopRepeating() }
         runCatching { captureSession?.close() }
         captureSession = null
-
-        runCatching { cameraDevice?.close() }
-        cameraDevice = null
 
         runCatching { stillImageReader?.close() }
         stillImageReader = null
@@ -1580,6 +2146,14 @@ class NativeCamera2Engine(
         if (wasCaptureInFlight && interruptedOnError != null) {
             postMain { interruptedOnError.invoke("Camera capture interrupted.") }
         }
+    }
+
+    private fun closeCameraInternal() {
+        cameraHandler?.removeCallbacks(backgroundGraceRunnable)
+        closeSessionOnlyInternal()
+
+        runCatching { cameraDevice?.close() }
+        cameraDevice = null
     }
 
     /**

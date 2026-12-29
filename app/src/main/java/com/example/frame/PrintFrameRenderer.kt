@@ -15,6 +15,7 @@ import android.graphics.Shader
 import android.graphics.Typeface
 import androidx.core.content.res.ResourcesCompat
 import androidx.core.graphics.createBitmap
+import androidx.core.graphics.get
 import androidx.core.graphics.withClip
 import com.example.R
 import com.example.data.model.PhotoEditState
@@ -75,6 +76,10 @@ class PrintFrameRenderer(private val context: Context) {
         ResourcesCompat.getFont(context, R.font.jetbrains_mono) ?: Typeface.MONOSPACE
     }
 
+    private val posterRenderer: PosterFrameRenderer by lazy {
+        PosterFrameRenderer(context)
+    }
+
     private val textureLock = Any()
     private val cachedTextureShaders = HashMap<FrameTextureStyle, Shader>()
 
@@ -130,7 +135,13 @@ class PrintFrameRenderer(private val context: Context) {
         val baseBottomFraction: Float
         val baseGapFraction: Float
 
-        if (format.isStrip) {
+        if (def.isPosterTemplate) {
+            // Balanced gallery/editorial poster margins for all 8 Poster Collection templates
+            baseSideFraction = 0.085f
+            baseTopFraction = 0.098f
+            baseBottomFraction = 0.175f
+            baseGapFraction = if (format.isStrip) 0.045f else 0f
+        } else if (format.isStrip) {
             baseSideFraction = 0.09f
             baseTopFraction = 0.08f
             baseBottomFraction = if (showMemoryArea) 0.24f else 0.095f
@@ -161,8 +172,8 @@ class PrintFrameRenderer(private val context: Context) {
             .roundToInt()
             .coerceAtLeast(max(8, (refDim * 0.025f).roundToInt()))
 
-        // Ensure enough breathing room at the bottom when Signature watermark is enabled even if chin is minimized
-        val minBottomForSignature = if (editState.signatureWatermark.enabled) {
+        // Ensure enough breathing room at the bottom when an extra Signature watermark is drawn
+        val minBottomForSignature = if (editState.signatureWatermark.enabled && !def.hasBuiltInBrandMark) {
             (refDim * 0.11f).roundToInt().coerceAtLeast(24)
         } else {
             max(10, (refDim * 0.03f).roundToInt())
@@ -211,17 +222,20 @@ class PrintFrameRenderer(private val context: Context) {
                 return innerPhoto.copy(Bitmap.Config.ARGB_8888, false)
                     ?: innerPhoto
             }
-            val out = innerPhoto.copy(Bitmap.Config.ARGB_8888, true) ?: createBitmap(innerPhoto.width, innerPhoto.height)
+            val copied = innerPhoto.copy(Bitmap.Config.ARGB_8888, true)
+            val out = copied ?: createBitmap(innerPhoto.width, innerPhoto.height)
             val canvas = Canvas(out)
-            if (out !== innerPhoto) {
+            if (copied == null) {
                 canvas.drawBitmap(innerPhoto, 0f, 0f, null)
             }
+            val sampledLightCorner = isCornerRegionLight(out, editState.signatureWatermark.position)
             drawBorderlessImageSignature(
                 canvas = canvas,
                 imageWidth = out.width.toFloat(),
                 imageHeight = out.height.toFloat(),
                 watermark = editState.signatureWatermark,
-                hasDateStampInBottomRight = editState.showDateStamp
+                hasDateStampInBottomRight = editState.showDateStamp,
+                sampledCornerIsLight = sampledLightCorner
             )
             return out
         }
@@ -342,8 +356,8 @@ class PrintFrameRenderer(private val context: Context) {
                 )
             }
 
-            // 3. Decorative background elements (aged patina, deckle edge, film sprockets, postcard frame, editorial/outline)
-            drawFrameDecorations(
+            // 3. Decorative background elements (vintage/modern decorations & 8 Poster Collection templates)
+            val handledAsPoster = posterRenderer.drawPosterBackgroundAndTypography(
                 canvas = this,
                 metrics = metrics,
                 photoRects = photoRects,
@@ -351,10 +365,22 @@ class PrintFrameRenderer(private val context: Context) {
                 borderColor = borderColor,
                 strokeColor = strokeColor,
                 inkColor = inkColor,
-                timestampMs = timestampMs,
-                hasUserCaption = editState.caption.isNotBlank(),
-                signatureWatermark = editState.signatureWatermark
+                editState = editState
             )
+            if (!handledAsPoster) {
+                drawFrameDecorations(
+                    canvas = this,
+                    metrics = metrics,
+                    photoRects = photoRects,
+                    decorationStyle = def.decorationStyle,
+                    borderColor = borderColor,
+                    strokeColor = strokeColor,
+                    inkColor = inkColor,
+                    timestampMs = timestampMs,
+                    hasUserCaption = editState.caption.isNotBlank(),
+                    signatureWatermark = editState.signatureWatermark
+                )
+            }
 
             // 4. Recessed photo window wells + actual photo bitmaps
             val isDarkBorder = FrameCustomizationState.isDarkColor(borderColor)
@@ -366,7 +392,10 @@ class PrintFrameRenderer(private val context: Context) {
                 style = Paint.Style.STROKE
                 strokeWidth = max(1.5f, totalW * 0.0025f)
             }
-            val innerCorner = if (def.decorationStyle == FrameDecorationStyle.FILM_SPROCKETS) {
+            val innerCorner = if (
+                def.decorationStyle == FrameDecorationStyle.FILM_SPROCKETS ||
+                def.decorationStyle == FrameDecorationStyle.POSTER_FILM_STRIP
+            ) {
                 min(totalW, totalH) * 0.008f
             } else {
                 0f
@@ -384,6 +413,16 @@ class PrintFrameRenderer(private val context: Context) {
 
             for (rect in photoRects) {
                 drawRoundRect(rect, innerCorner, innerCorner, innerLipPaint)
+            }
+
+            // 4b. Foreground poster accents that sit above the photo corners (e.g., Scrapbook masking tape)
+            if (handledAsPoster) {
+                posterRenderer.drawPosterForegroundAccents(
+                    canvas = this,
+                    metrics = metrics,
+                    photoRects = photoRects,
+                    decorationStyle = def.decorationStyle
+                )
             }
 
             // 5. Outer subtle print edge hairline
@@ -421,8 +460,11 @@ class PrintFrameRenderer(private val context: Context) {
                 else -> ""
             }
 
+            // Avoid duplicate branding on poster templates that already include a built-in RetroGrade wordmark
+            val shouldDrawExtraSignature = signature.enabled && !def.hasBuiltInBrandMark
+
             // Reserve dedicated bottom band for signature so caption & signature NEVER collide
-            val signatureBandHeight = if (signature.enabled) {
+            val signatureBandHeight = if (shouldDrawExtraSignature) {
                 val baseBand = max(bottomAreaHeight * 0.34f, areaWidth * signature.size.heightFractionOfPhotoWidth * 1.45f)
                 baseBand.coerceAtMost(bottomAreaHeight * 0.46f)
             } else {
@@ -444,9 +486,11 @@ class PrintFrameRenderer(private val context: Context) {
                 )
             }
 
-            // 7. Optional RetroGrade Signature Watermark (drawn strictly ONCE inside border)
-            if (signature.enabled && bottomAreaHeight > 8f) {
-                val sigTop = if (effectiveCaption.isNotEmpty()) {
+            // 7. Optional RetroGrade Signature Watermark (drawn strictly ONCE inside border; skipped on branded posters)
+            if (shouldDrawExtraSignature && bottomAreaHeight > 8f) {
+                val sigTop = if (def.isPosterTemplate) {
+                    bottomContentTop + bottomAreaHeight * 0.73f
+                } else if (effectiveCaption.isNotEmpty()) {
                     bottomContentTop + (bottomAreaHeight - signatureBandHeight)
                 } else {
                     bottomContentTop + bottomAreaHeight * 0.42f
@@ -478,15 +522,83 @@ class PrintFrameRenderer(private val context: Context) {
     }
 
     /**
+     * Draws foreground poster overlays (such as Scrapbook translucent masking tape strips)
+     * on top of live Compose photo surfaces so preview matches exported prints pixel-for-pixel.
+     */
+    fun renderForegroundFrameAccents(
+        canvas: Canvas,
+        metrics: ResolvedPrintFrameMetrics,
+        photoRects: List<RectF>,
+        editState: PhotoEditState
+    ) {
+        val def = editState.frameCustomization.resolvedDefinition()
+        if (!def.isPosterTemplate) return
+        posterRenderer.drawPosterForegroundAccents(
+            canvas = canvas,
+            metrics = metrics,
+            photoRects = photoRects,
+            decorationStyle = def.decorationStyle
+        )
+    }
+
+    /**
+     * Fast, zero-allocation luminance sampler over a 5×5 grid in the target bottom corner
+     * so borderless Standard photos automatically pick dark charcoal ink on very bright corners
+     * (snow, bright sky, white paper) and crisp ivory-white ink on normal/dark corners.
+     */
+    fun isCornerRegionLight(
+        bitmap: Bitmap?,
+        position: SignaturePosition
+    ): Boolean {
+        if (bitmap == null || bitmap.isRecycled || bitmap.width <= 0 || bitmap.height <= 0) {
+            return false
+        }
+        val w = bitmap.width
+        val h = bitmap.height
+        val xStartFrac = when (position) {
+            SignaturePosition.BOTTOM_LEFT -> 0.04f
+            SignaturePosition.BOTTOM_CENTER -> 0.36f
+            SignaturePosition.BOTTOM_RIGHT -> 0.68f
+        }
+        val xEndFrac = when (position) {
+            SignaturePosition.BOTTOM_LEFT -> 0.32f
+            SignaturePosition.BOTTOM_CENTER -> 0.64f
+            SignaturePosition.BOTTOM_RIGHT -> 0.96f
+        }
+        val yStartFrac = 0.84f
+        val yEndFrac = 0.96f
+
+        var totalLuminance = 0f
+        var samples = 0
+        val steps = 5
+        for (iy in 0 until steps) {
+            val yf = yStartFrac + (yEndFrac - yStartFrac) * (iy / (steps - 1f))
+            val py = (yf * (h - 1)).roundToInt().coerceIn(0, h - 1)
+            for (ix in 0 until steps) {
+                val xf = xStartFrac + (xEndFrac - xStartFrac) * (ix / (steps - 1f))
+                val px = (xf * (w - 1)).roundToInt().coerceIn(0, w - 1)
+                val pixel = bitmap[px, py]
+                val r = Color.red(pixel) / 255f
+                val g = Color.green(pixel) / 255f
+                val b = Color.blue(pixel) / 255f
+                totalLuminance += 0.2126f * r + 0.7152f * g + 0.0722f * b
+                samples++
+            }
+        }
+        return if (samples > 0) (totalLuminance / samples) > 0.72f else false
+    }
+
+    /**
      * Draws a subtle, contrast-safe RetroGrade Signature watermark directly inside a borderless Standard photo.
-     * Avoids bottom-right collision with the retro date stamp automatically.
+     * Avoids bottom-right collision with the retro date stamp automatically and adapts ink tone to corner brightness.
      */
     fun drawBorderlessImageSignature(
         canvas: Canvas,
         imageWidth: Float,
         imageHeight: Float,
         watermark: SignatureWatermarkConfig,
-        hasDateStampInBottomRight: Boolean
+        hasDateStampInBottomRight: Boolean,
+        sampledCornerIsLight: Boolean = false
     ) {
         if (!watermark.enabled) return
         val marginX = imageWidth * 0.045f
@@ -504,7 +616,7 @@ class PrintFrameRenderer(private val context: Context) {
             areaWidth = (imageWidth - marginX * 2f).coerceAtLeast(1f),
             areaHeight = bandH,
             referencePhotoWidth = imageWidth,
-            borderColorArgb = Color.BLACK, // Forces crisp light-ink watermark with subtle shadow on photography
+            borderColorArgb = if (sampledCornerIsLight) Color.WHITE else Color.BLACK,
             watermark = watermark,
             addSubtleDropShadow = true
         )
@@ -532,9 +644,11 @@ class PrintFrameRenderer(private val context: Context) {
         val textRgb = if (isDarkBg) 0xF5F1EA else 0x231F1C
         val textArgb = (alphaInt shl 24) or textRgb
 
-        // Proportional typography sizing relative to print width & clamped cleanly inside the bottom band
+        // Proportional typography sizing relative to print width & safely clamped for any resolution (thumbnails to 4K)
+        val maxTextSize = (areaHeight * 0.66f).coerceAtLeast(3f)
+        val minTextSize = min(10f, maxTextSize)
         val targetTextSize = (referencePhotoWidth * watermark.size.heightFractionOfPhotoWidth)
-            .coerceIn(10f, areaHeight * 0.62f)
+            .coerceIn(minTextSize, maxTextSize)
 
         val textPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             typeface = brandPlayfairBoldTypeface
@@ -542,7 +656,12 @@ class PrintFrameRenderer(private val context: Context) {
             letterSpacing = 0.045f
             color = textArgb
             if (addSubtleDropShadow) {
-                setShadowLayer(targetTextSize * 0.14f, 0f, targetTextSize * 0.06f, Color.argb((alphaInt * 0.65f).roundToInt(), 0, 0, 0))
+                val shadowColor = if (isDarkBg) {
+                    Color.argb((alphaInt * 0.65f).roundToInt(), 0, 0, 0)
+                } else {
+                    Color.argb((alphaInt * 0.50f).roundToInt(), 255, 255, 255)
+                }
+                setShadowLayer(targetTextSize * 0.14f, 0f, targetTextSize * 0.06f, shadowColor)
             }
         }
 
@@ -835,6 +954,8 @@ class PrintFrameRenderer(private val context: Context) {
                     canvas.drawRect(rect, outlinePaint)
                 }
             }
+
+            else -> Unit
         }
     }
 
@@ -868,12 +989,19 @@ class PrintFrameRenderer(private val context: Context) {
             FrameTextureStyle.FILM_NEGATIVE -> 4104
             FrameTextureStyle.OLD_POSTCARD -> 4105
             FrameTextureStyle.SOFT_MATTE -> 4106
+            FrameTextureStyle.ARCHIVAL_COTTON -> 4107
+            FrameTextureStyle.KRAFT_SCRAPBOOK -> 4108
             FrameTextureStyle.NONE -> 4100
         }
         val rng = Random(seed)
 
         for (y in 0 until tileSize) {
-            val fiberBias = if (style == FrameTextureStyle.VINTAGE_PAPER || style == FrameTextureStyle.OLD_POSTCARD) {
+            val fiberBias = if (
+                style == FrameTextureStyle.VINTAGE_PAPER ||
+                style == FrameTextureStyle.OLD_POSTCARD ||
+                style == FrameTextureStyle.ARCHIVAL_COTTON ||
+                style == FrameTextureStyle.KRAFT_SCRAPBOOK
+            ) {
                 if (y % 4 == 0) 10 else 0
             } else 0
             for (x in 0 until tileSize) {
@@ -885,7 +1013,9 @@ class PrintFrameRenderer(private val context: Context) {
                         else if (n < 80) ((80 - n) * 0.9f).roundToInt().coerceIn(0, 68) else 0
                         if (n > 128) Color.argb(a, 245, 232, 198) else Color.argb(a, 148, 122, 82)
                     }
-                    FrameTextureStyle.VINTAGE_PAPER, FrameTextureStyle.OLD_POSTCARD -> {
+                    FrameTextureStyle.VINTAGE_PAPER,
+                    FrameTextureStyle.OLD_POSTCARD,
+                    FrameTextureStyle.KRAFT_SCRAPBOOK -> {
                         val cross = if (x % 5 == 0) 6 else 0
                         val a = when {
                             n > 165 -> ((n - 165) * 1.1f + fiberBias).roundToInt().coerceIn(0, 90)
@@ -893,6 +1023,15 @@ class PrintFrameRenderer(private val context: Context) {
                             else -> (fiberBias + cross) / 2
                         }
                         if (n > 128) Color.argb(a, 242, 234, 216) else Color.argb(a, 126, 108, 84)
+                    }
+                    FrameTextureStyle.ARCHIVAL_COTTON -> {
+                        val cross = if (x % 6 == 0) 4 else 0
+                        val a = when {
+                            n > 175 -> ((n - 175) * 0.8f + fiberBias * 0.5f).roundToInt().coerceIn(0, 62)
+                            n < 85 -> ((85 - n) * 0.7f + cross).roundToInt().coerceIn(0, 56)
+                            else -> cross / 2
+                        }
+                        if (n > 128) Color.argb(a, 252, 248, 240) else Color.argb(a, 168, 156, 138)
                     }
                     FrameTextureStyle.MATTE_DARKROOM, FrameTextureStyle.FILM_NEGATIVE -> {
                         val a = when {

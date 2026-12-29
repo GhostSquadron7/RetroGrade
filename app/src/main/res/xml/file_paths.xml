@@ -2,4 +2,5 @@
 <paths xmlns:android="http://schemas.android.com/apk/res/android">
     <files-path name="snapora_photos" path="photos/" />
     <cache-path name="snapora_exports" path="exports/" />
+    <cache-path name="snapora_updates" path="updates/" />
 </paths>

@@ -18,6 +18,7 @@ import com.example.data.model.PolaroidFrameStyle
 import com.example.data.model.StandardAspectRatio
 import com.example.data.model.StripCaptureMode
 import com.example.data.model.StripPanelEditState
+import com.example.frame.SignatureWatermarkConfig
 import com.example.imaging.ImageOrientationNormalizer
 import com.example.imaging.PolaroidImageProcessor
 import com.example.preset.PresetRegistry
@@ -109,7 +110,8 @@ class PhotoRepository(
         autoExportToGallery: Boolean,
         presetId: String? = null,
         standardAspectRatio: StandardAspectRatio = StandardAspectRatio.DEFAULT,
-        capturedInLandscape: Boolean? = null
+        capturedInLandscape: Boolean? = null,
+        signatureWatermark: SignatureWatermarkConfig = SignatureWatermarkConfig.DEFAULT
     ): Result<PhotoEntity> = withContext(Dispatchers.IO + NonCancellable) {
         runCatching {
             ensureSufficientStorage()
@@ -133,7 +135,8 @@ class PhotoRepository(
                 caption = if (format.frameConfig.memoryAreaSpec.supportsCaption) caption else "",
                 showDateStamp = showDateStamp,
                 standardAspectRatio = standardAspectRatio,
-                capturedInLandscape = capturedInLandscape
+                capturedInLandscape = capturedInLandscape,
+                signatureWatermark = signatureWatermark
             )
 
             val renderedFile = File(photosDir, "print_${nextUniqueToken(timestamp)}.jpg")
@@ -183,7 +186,8 @@ class PhotoRepository(
         frameStyle: PolaroidFrameStyle,
         caption: String,
         showDateStamp: Boolean,
-        autoExportToGallery: Boolean
+        autoExportToGallery: Boolean,
+        signatureWatermark: SignatureWatermarkConfig = SignatureWatermarkConfig.DEFAULT
     ): Result<PhotoEntity> = withContext(Dispatchers.IO + NonCancellable) {
         runCatching {
             require(panels.size == 3) { "Triple Shot strip requires exactly 3 captured photos." }
@@ -201,7 +205,8 @@ class PhotoRepository(
                 caption = caption,
                 showDateStamp = showDateStamp,
                 stripCaptureMode = StripCaptureMode.TRIPLE_SHOT,
-                stripPanels = panels
+                stripPanels = panels,
+                signatureWatermark = signatureWatermark
             )
             val width: Int
             val height: Int

@@ -64,6 +64,7 @@ import com.example.audio.SoundAndHapticsEngine
 import com.example.camera.CameraHardwareStateStore
 import com.example.camera.CameraZoomMode
 import com.example.camera.LensDisplayMode
+import com.example.camera.VolumeButtonAction
 import com.example.data.local.SettingsRepository
 import com.example.data.local.UserSettings
 import com.example.data.model.PhotoFormat
@@ -76,6 +77,7 @@ import com.example.ui.theme.HeartRed
 import com.example.ui.theme.JetBrainsMonoFamily
 import com.example.ui.theme.MutedTaupe
 import com.example.ui.theme.PlayfairDisplayFamily
+import com.example.update.AppUpdateManager
 import kotlinx.coroutines.launch
 import java.util.Locale
 
@@ -88,7 +90,8 @@ fun SettingsScreen(
     onOpenCameraDiagnostics: () -> Unit = {},
     onReplayOnboarding: () -> Unit,
     performanceManager: PerformanceManager? = null,
-    hardwareStateStore: CameraHardwareStateStore? = null
+    hardwareStateStore: CameraHardwareStateStore? = null,
+    updateManager: AppUpdateManager? = null
 ) {
     val settings by settingsRepository.settingsFlow.collectAsStateWithLifecycle(initialValue = UserSettings())
     val perfConfig by (performanceManager?.config
@@ -249,6 +252,53 @@ fun SettingsScreen(
                         scope.launch { settingsRepository.setMirrorFrontCamera(enabled) }
                     }
                 )
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Filled.VolumeUp,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(20.dp)
+                        )
+                        Spacer(modifier = Modifier.width(10.dp))
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = stringResource(R.string.setting_volume_button_action_title),
+                                style = MaterialTheme.typography.titleMedium,
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                            Text(
+                                text = settings.volumeButtonAction.description,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+                    Spacer(modifier = Modifier.height(8.dp))
+                    LazyRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        contentPadding = PaddingValues(end = 8.dp),
+                        modifier = Modifier.testTag("setting_volume_action_row")
+                    ) {
+                        items(
+                            items = VolumeButtonAction.entries,
+                            key = { it.name }
+                        ) { action ->
+                            FilterChip(
+                                selected = settings.volumeButtonAction == action,
+                                onClick = {
+                                    soundAndHaptics.playButtonTap()
+                                    scope.launch { settingsRepository.setVolumeButtonAction(action) }
+                                },
+                                label = { Text(action.displayName) },
+                                modifier = Modifier.testTag(
+                                    "setting_volume_action_${action.name.lowercase(Locale.US)}"
+                                )
+                            )
+                        }
+                    }
+                }
             }
 
             // Performance & Memory Section
@@ -533,6 +583,14 @@ fun SettingsScreen(
                         tint = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
+            }
+
+            // Native GitHub In-App Updates Section (styled natively above version banner & developer credit)
+            if (updateManager != null) {
+                UpdatesSettingsSection(
+                    updateManager = updateManager,
+                    soundAndHaptics = soundAndHaptics
+                )
             }
 
             // Free Forever Guarantee Banner

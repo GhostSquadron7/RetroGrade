@@ -13,6 +13,7 @@ import com.example.data.model.FilmFilter
 import com.example.data.model.PhotoEditState
 import com.example.data.model.PhotoFormat
 import com.example.data.model.PolaroidFrameStyle
+import com.example.frame.SignatureWatermarkConfig
 import com.example.imaging.PolaroidImageProcessor
 import com.example.performance.EffectivePerformanceProfile
 import com.example.performance.PerformanceConfig
@@ -33,6 +34,8 @@ data class DevelopUiState(
     val format: PhotoFormat = PhotoFormat.SQUARE_INSTANT,
     val filter: FilmFilter = FilmFilter.POLAROID_600,
     val frameStyle: PolaroidFrameStyle = PolaroidFrameStyle.CLASSIC_WHITE,
+    val showDateStamp: Boolean = true,
+    val signatureWatermark: SignatureWatermarkConfig = SignatureWatermarkConfig.DEFAULT,
     val previewBitmap: Bitmap? = null,
     val caption: String = "",
     val developProgress: Float = 0f, // 0f -> 1f
@@ -113,7 +116,13 @@ class DevelopViewModel(
                 if (!decoded.isRecycled) decoded.recycle()
             }
             if (graded != null) {
-                _uiState.update { it.copy(previewBitmap = graded) }
+                _uiState.update {
+                    it.copy(
+                        previewBitmap = graded,
+                        showDateStamp = currentSettings.showDateStamp,
+                        signatureWatermark = SignatureWatermarkConfig.DEFAULT
+                    )
+                }
             }
         }
     }
@@ -165,7 +174,8 @@ class DevelopViewModel(
                 frameStyle = state.frameStyle,
                 caption = state.caption,
                 showDateStamp = currentSettings.showDateStamp,
-                autoExportToGallery = currentSettings.autoSaveToDeviceGallery
+                autoExportToGallery = currentSettings.autoSaveToDeviceGallery,
+                signatureWatermark = state.signatureWatermark
             )
             _uiState.update { it.copy(isSaving = false) }
             result.onSuccess { entity ->

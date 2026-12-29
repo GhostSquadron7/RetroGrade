@@ -1,11 +1,14 @@
 package com.example
 
+import android.annotation.SuppressLint
+import android.app.KeyguardManager
 import android.app.UiModeManager
 import android.content.res.Configuration
 import android.graphics.Color as AndroidColor
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.view.KeyEvent
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
@@ -96,14 +99,40 @@ class MainActivity : ComponentActivity() {
 
     override fun onResume() {
         super.onResume()
+        if (::appContainer.isInitialized) {
+            appContainer.volumeButtonController.onActivityResumed(true)
+        }
         ImmersiveFullscreenController.applyImmersiveMode(window)
+    }
+
+    override fun onPause() {
+        if (::appContainer.isInitialized) {
+            appContainer.volumeButtonController.onActivityResumed(false)
+        }
+        super.onPause()
     }
 
     override fun onWindowFocusChanged(hasFocus: Boolean) {
         super.onWindowFocusChanged(hasFocus)
+        if (::appContainer.isInitialized) {
+            appContainer.volumeButtonController.onWindowFocusChanged(hasFocus)
+        }
         if (hasFocus) {
             ImmersiveFullscreenController.applyImmersiveMode(window)
         }
+    }
+
+    @SuppressLint("RestrictedApi")
+    override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+        if (::appContainer.isInitialized) {
+            val isDeviceLocked = runCatching {
+                getSystemService(KeyguardManager::class.java)?.isKeyguardLocked == true
+            }.getOrDefault(false)
+            if (appContainer.volumeButtonController.dispatchKeyEvent(event, isDeviceLocked = isDeviceLocked)) {
+                return true
+            }
+        }
+        return super.dispatchKeyEvent(event)
     }
 
     override fun onConfigurationChanged(newConfig: Configuration) {
@@ -144,10 +173,20 @@ fun SnaporaApp(appContainer: AppContainer) {
         }
     }
 
-    LaunchedEffect(settings.performanceMode, settings.soundEnabled, settings.hapticsEnabled) {
+    LaunchedEffect(
+        settings.performanceMode,
+        settings.soundEnabled,
+        settings.hapticsEnabled,
+        settings.volumeButtonAction
+    ) {
         appContainer.performanceManager.updateMode(settings.performanceMode)
         appContainer.soundAndHaptics.soundEnabled = settings.soundEnabled
         appContainer.soundAndHaptics.hapticsEnabled = settings.hapticsEnabled
+        appContainer.volumeButtonController.setAction(settings.volumeButtonAction)
+    }
+
+    LaunchedEffect(showSplash) {
+        appContainer.volumeButtonController.setSplashVisible(showSplash)
     }
 
     SnaporaTheme {
@@ -157,6 +196,12 @@ fun SnaporaApp(appContainer: AppContainer) {
                 val navController = rememberNavController()
                 val navBackStackEntry by navController.currentBackStackEntryAsState()
                 val currentRoute = navBackStackEntry?.destination?.route
+
+                LaunchedEffect(currentRoute) {
+                    appContainer.volumeButtonController.setCameraRouteActive(
+                        currentRoute == SnaporaRoutes.CAMERA
+                    )
+                }
 
                 // Restore true immersive fullscreen whenever returning to Camera or switching screens
                 RestoreImmersiveFullscreenEffect(currentRoute, showSplash)
@@ -194,6 +239,7 @@ fun SnaporaApp(appContainer: AppContainer) {
                         CameraScreen(
                             viewModel = cameraViewModel,
                             presetThumbnailCache = appContainer.presetThumbnailCache,
+                            volumeButtonController = appContainer.volumeButtonController,
                             onOpenGallery = {
                                 navController.navigate(SnaporaRoutes.GALLERY)
                             },
@@ -349,7 +395,8 @@ fun SnaporaApp(appContainer: AppContainer) {
                                 navController.navigate(SnaporaRoutes.ONBOARDING)
                             },
                             performanceManager = appContainer.performanceManager,
-                            hardwareStateStore = appContainer.cameraHardwareStateStore
+                            hardwareStateStore = appContainer.cameraHardwareStateStore,
+                            updateManager = appContainer.appUpdateManager
                         )
                     }
 

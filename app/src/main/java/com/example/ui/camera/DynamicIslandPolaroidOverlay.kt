@@ -16,6 +16,7 @@ import androidx.compose.animation.core.updateTransition
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInVertically
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -84,9 +85,12 @@ import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.graphics.ColorMatrix
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
@@ -100,6 +104,8 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.zIndex
 import com.example.R
 import com.example.data.model.PhotoFormat
+import com.example.frame.PrintFrameRenderer
+import com.example.frame.SignatureWatermarkConfig
 import com.example.performance.PerformanceConfig
 import com.example.ui.theme.BotanicalSage
 import com.example.ui.theme.CaveatHandwritingFamily
@@ -399,6 +405,8 @@ fun DynamicIslandPolaroidOverlay(
                             smoothDevelop
                         },
                         caption = session.caption,
+                        showDateStamp = session.showDateStamp,
+                        signatureWatermark = session.signatureWatermark,
                         stripBitmaps = session.stripPreviewBitmaps,
                         elevationDp = staticCardShadowDp,
                         compactHeight = isLandscape
@@ -715,10 +723,14 @@ private fun EjectingPolaroidCard(
     capturedInLandscape: Boolean?,
     developProgress: Float,
     caption: String,
+    showDateStamp: Boolean = true,
+    signatureWatermark: SignatureWatermarkConfig = SignatureWatermarkConfig.DEFAULT,
     stripBitmaps: List<Bitmap> = emptyList(),
     elevationDp: androidx.compose.ui.unit.Dp,
     compactHeight: Boolean = false
 ) {
+    val context = LocalContext.current
+    val frameRenderer = remember(context) { PrintFrameRenderer(context.applicationContext) }
     val frameConfig = format.frameConfig
     val isBorderless = !frameConfig.borderSpec.hasPaperBorder
 
@@ -728,6 +740,13 @@ private fun EjectingPolaroidCard(
     }
     val cachedStripBitmaps = remember(stripBitmaps) {
         stripBitmaps.map { bmp -> bmp.takeUnless { it.isRecycled }?.asImageBitmap() }
+    }
+    val sampledCornerIsLight = remember(bitmap, isBorderless, signatureWatermark.position) {
+        if (isBorderless && signatureWatermark.enabled) {
+            frameRenderer.isCornerRegionLight(bitmap, signatureWatermark.position)
+        } else {
+            false
+        }
     }
 
     // Quantize saturation steps to 2% increments to avoid allocating 60 ColorMatrix objects/sec
@@ -775,6 +794,11 @@ private fun EjectingPolaroidCard(
     }
     val bottomPad = when {
         isBorderless -> 0.dp
+        signatureWatermark.enabled -> when (format) {
+            PhotoFormat.CLASSIC_POLAROID -> 12.dp
+            PhotoFormat.SQUARE_INSTANT -> 8.dp
+            else -> 10.dp
+        }
         format == PhotoFormat.CLASSIC_POLAROID -> 30.dp
         format == PhotoFormat.SQUARE_INSTANT -> 15.dp
         else -> 24.dp
@@ -825,22 +849,55 @@ private fun EjectingPolaroidCard(
                         )
                     }
                 }
+            } else if (isBorderless) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .aspectRatio(photoAspect)
+                        .clip(RoundedCornerShape(14.dp))
+                ) {
+                    EmulsionFrameWindow(
+                        imageBitmap = cachedImageBitmap,
+                        aspectRatio = photoAspect,
+                        progress = effectiveProgress,
+                        colorFilter = developColorFilter,
+                        cornerRadiusDp = 14.dp
+                    )
+                    if (signatureWatermark.enabled) {
+                        Canvas(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .testTag("island_borderless_signature_overlay")
+                        ) {
+                            drawIntoCanvas { canvas ->
+                                frameRenderer.drawBorderlessImageSignature(
+                                    canvas = canvas.nativeCanvas,
+                                    imageWidth = size.width,
+                                    imageHeight = size.height,
+                                    watermark = signatureWatermark,
+                                    hasDateStampInBottomRight = showDateStamp,
+                                    sampledCornerIsLight = sampledCornerIsLight
+                                )
+                            }
+                        }
+                    }
+                }
             } else {
                 EmulsionFrameWindow(
                     imageBitmap = cachedImageBitmap,
                     aspectRatio = photoAspect,
                     progress = effectiveProgress,
                     colorFilter = developColorFilter,
-                    cornerRadiusDp = if (isBorderless) 14.dp else 2.dp
+                    cornerRadiusDp = 2.dp
                 )
             }
 
             if (frameConfig.memoryAreaSpec.supportsCaption) {
-                Spacer(modifier = Modifier.height(12.dp))
+                Spacer(modifier = Modifier.height(if (compactHeight) 6.dp else 10.dp))
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(30.dp),
+                        .height(if (compactHeight) 22.dp else 28.dp),
                     contentAlignment = Alignment.Center
                 ) {
                     Text(
@@ -848,11 +905,34 @@ private fun EjectingPolaroidCard(
                             if (effectiveProgress < 0.99f) "developing print…" else ""
                         },
                         fontFamily = CaveatHandwritingFamily,
-                        fontSize = 23.sp,
+                        fontSize = if (compactHeight) 18.sp else 23.sp,
                         color = if (caption.isBlank()) EspressoCharcoal.copy(alpha = 0.34f) else EspressoCharcoal,
                         maxLines = 1,
                         textAlign = TextAlign.Center
                     )
+                }
+            }
+
+            // Automatic RetroGrade Signature rendered ONCE cleanly inside the bottom white border
+            if (!isBorderless && signatureWatermark.enabled) {
+                Canvas(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(if (compactHeight) 15.dp else 20.dp)
+                        .testTag("island_framed_signature_overlay")
+                ) {
+                    drawIntoCanvas { canvas ->
+                        frameRenderer.drawRetroGradeSignature(
+                            canvas = canvas.nativeCanvas,
+                            areaLeft = 0f,
+                            areaTop = 0f,
+                            areaWidth = size.width,
+                            areaHeight = size.height,
+                            referencePhotoWidth = size.width,
+                            borderColorArgb = 0xFFFCFBF8.toInt(),
+                            watermark = signatureWatermark
+                        )
+                    }
                 }
             }
         }

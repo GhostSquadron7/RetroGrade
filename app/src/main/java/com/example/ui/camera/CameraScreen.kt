@@ -186,13 +186,19 @@ import java.io.File
 import java.util.Locale
 import java.util.concurrent.TimeUnit
 
+import androidx.compose.runtime.rememberUpdatedState
+import com.example.camera.CameraHardwareKeyTarget
+import com.example.camera.HybridZoomEngine
+import com.example.camera.VolumeButtonShutterController
+
 @Composable
 fun CameraScreen(
     viewModel: CameraViewModel,
     presetThumbnailCache: PresetThumbnailCache,
     onOpenGallery: () -> Unit,
     onOpenSettings: () -> Unit,
-    onOpenEditor: (photoId: Long) -> Unit
+    onOpenEditor: (photoId: Long) -> Unit,
+    volumeButtonController: VolumeButtonShutterController? = null
 ) {
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
@@ -832,6 +838,19 @@ fun CameraScreen(
         }
     }
 
+    LaunchedEffect(uiState.zoomRatio, fallbackToPreviewView, boundCamera) {
+        val cam = boundCamera
+        if (fallbackToPreviewView && cam != null) {
+            val zState = cam.cameraInfo.zoomState.value
+            val minZ = (zState?.minZoomRatio ?: 1f).coerceAtLeast(0.5f)
+            val maxZ = (zState?.maxZoomRatio ?: 1f)
+                .coerceAtLeast(minZ)
+                .coerceAtMost(HybridZoomEngine.MAX_OVERALL_ZOOM)
+            val clamped = uiState.zoomRatio.coerceIn(minZ, maxZ)
+            runCatching { cam.cameraControl.setZoomRatio(clamped) }
+        }
+    }
+
     fun executeCaptureNow() {
         val usingNativeEngine = !fallbackToPreviewView
         if (usingNativeEngine && uiState.activePhysicalLens == null) return
@@ -964,6 +983,9 @@ fun CameraScreen(
     }
 
     fun triggerCapture() {
+        if (uiState.isCapturing || islandSession.isBusyWithCapture || islandSession.isPrintOverlayActive) {
+            return
+        }
         val ready = if (!fallbackToPreviewView) {
             uiState.activePhysicalLens != null && !uiState.isSwitchingLens
         } else {
@@ -990,6 +1012,36 @@ fun CameraScreen(
             }
             viewModel.updateTimerCountdown(0)
             executeCaptureNow()
+        }
+    }
+
+    // Bind physical Volume Up / Down hardware keys directly to the exact same shutter and zoom pipeline.
+    // Keep camera interactive across brief optical lens transitions so volume keys never leak to the system volume HUD.
+    val latestIsCameraInteractive by rememberUpdatedState(
+        hasCameraPermission &&
+            !isLifecyclePaused &&
+            uiState.cameraUnavailableError == null &&
+            !islandSession.isPrintOverlayActive &&
+            !showPresetBrowser &&
+            uiState.pendingStripDiscardAction == null &&
+            ((!fallbackToPreviewView && uiState.activePhysicalLens != null) ||
+                (fallbackToPreviewView && imageCapture != null))
+    )
+    val latestTriggerCapture by rememberUpdatedState { triggerCapture() }
+    val latestStepZoom by rememberUpdatedState<(Boolean) -> Unit> { zoomIn ->
+        viewModel.stepZoomByHardwareButton(zoomIn = zoomIn)
+    }
+
+    DisposableEffect(volumeButtonController) {
+        val controller = volumeButtonController ?: return@DisposableEffect onDispose { }
+        val target = CameraHardwareKeyTarget(
+            isCameraInteractiveAndReady = { latestIsCameraInteractive },
+            onTriggerShutter = { latestTriggerCapture() },
+            onStepZoom = { zoomIn -> latestStepZoom(zoomIn) }
+        )
+        controller.registerCameraTarget(target)
+        onDispose {
+            controller.unregisterCameraTarget(target)
         }
     }
 
@@ -1864,7 +1916,12 @@ fun CameraScreen(
                     isCapturing = uiState.isCapturing ||
                         uiState.isSwitchingLens ||
                         islandSession.stage == DynamicIslandStage.CAPTURING,
-                    onClick = { triggerCapture() },
+                    onClick = {
+                        val allowed = volumeButtonController?.tryAcquireExternalShutter() ?: true
+                        if (allowed) {
+                            triggerCapture()
+                        }
+                    },
                     modifier = Modifier.testTag("camera_shutter_button")
                 )
 

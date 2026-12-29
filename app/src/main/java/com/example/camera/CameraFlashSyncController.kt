@@ -2,6 +2,7 @@ package com.example.camera
 
 import android.hardware.camera2.CameraMetadata
 import android.hardware.camera2.CaptureResult
+import android.os.Build
 import android.os.SystemClock
 import androidx.compose.runtime.Immutable
 import kotlin.math.abs
@@ -1032,7 +1033,9 @@ class CameraFlashSyncController(
             }
 
             FlashExecutionStrategy.SCREEN_FLASH_EXTERNAL_AE -> {
-                val aeMode = if (capabilities.supportsExternalFlashAeMode) {
+                val aeMode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P &&
+                    capabilities.supportsExternalFlashAeMode
+                ) {
                     CameraMetadata.CONTROL_AE_MODE_ON_EXTERNAL_FLASH
                 } else {
                     CameraMetadata.CONTROL_AE_MODE_ON
@@ -1105,7 +1108,9 @@ class CameraFlashSyncController(
             }
 
             FlashExecutionStrategy.SCREEN_FLASH_EXTERNAL_AE -> {
-                val aeMode = if (capabilities.supportsExternalFlashAeMode) {
+                val aeMode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P &&
+                    capabilities.supportsExternalFlashAeMode
+                ) {
                     CameraMetadata.CONTROL_AE_MODE_ON_EXTERNAL_FLASH
                 } else {
                     CameraMetadata.CONTROL_AE_MODE_ON

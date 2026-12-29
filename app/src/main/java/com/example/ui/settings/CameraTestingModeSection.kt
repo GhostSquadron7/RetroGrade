@@ -177,7 +177,7 @@ fun CameraTestingModeSection(
                                 color = MaterialTheme.colorScheme.onSurface
                             )
                             Text(
-                                text = "Preview 0.5×–10× lens selector UI on emulator (disabled on real phones & release builds)",
+                                text = "Preview 0.5×–8× lens selector UI on emulator (disabled on real phones & release builds)",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )

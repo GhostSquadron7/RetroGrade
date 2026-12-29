@@ -332,6 +332,7 @@ data class PhysicalCameraLens(
             1f
         }
         val hardwareMax = maxOf(variableMax, capabilities.effectiveMaxSensorZoom)
+            .coerceAtMost(HybridZoomEngine.MAX_OVERALL_ZOOM)
         val hardwareMin = capabilities.logicalZoomRatioRange?.lower?.takeIf { it.isFinite() && it > 0.1f } ?: 1f
         return CameraDeviceDescriptor(
             cameraId = openCameraId,
@@ -403,8 +404,8 @@ object EmulatorDemoLensRegistry {
         EmulatorDemoLens("emu_demo_1x", "1×", "24mm", "Simulated Primary Wide (1×)"),
         EmulatorDemoLens("emu_demo_2x", "2×", "48mm", "Simulated 2× Telephoto"),
         EmulatorDemoLens("emu_demo_3x", "3×", "70mm", "Simulated 3× Telephoto"),
-        EmulatorDemoLens("emu_demo_5x", "5×", "120mm", "Simulated 5× Periscope"),
-        EmulatorDemoLens("emu_demo_10x", "10×", "240mm", "Simulated 10× Super-Telephoto")
+        EmulatorDemoLens("emu_demo_6x", "6×", "144mm", "Simulated 6× Hybrid Telephoto"),
+        EmulatorDemoLens("emu_demo_8x", "8×", "192mm", "Simulated 8× Hybrid Telephoto")
     )
 
     val defaultLens: EmulatorDemoLens = demoLenses[1]

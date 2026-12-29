@@ -10,6 +10,7 @@ import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -68,7 +69,9 @@ import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.graphics.ColorMatrix
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
@@ -83,6 +86,8 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.R
 import com.example.data.model.PhotoFormat
+import com.example.frame.PrintFrameRenderer
+import com.example.frame.SignatureWatermarkConfig
 import com.example.sensors.ShakeDetector
 import com.example.ui.components.VintageLedIndicator
 import com.example.ui.theme.BotanicalSage
@@ -362,7 +367,9 @@ fun DevelopScreen(
                     bitmap = uiState.previewBitmap,
                     format = uiState.format,
                     progress = smoothProgress,
-                    caption = uiState.caption
+                    caption = uiState.caption,
+                    showDateStamp = uiState.showDateStamp,
+                    signatureWatermark = uiState.signatureWatermark
                 )
             }
 
@@ -528,8 +535,12 @@ private fun DevelopingPolaroidCard(
     bitmap: android.graphics.Bitmap?,
     format: PhotoFormat,
     progress: Float,
-    caption: String
+    caption: String,
+    showDateStamp: Boolean = true,
+    signatureWatermark: SignatureWatermarkConfig = SignatureWatermarkConfig.DEFAULT
 ) {
+    val context = LocalContext.current
+    val frameRenderer = remember(context) { PrintFrameRenderer(context.applicationContext) }
     // Cache ImageBitmap once and quantize ColorMatrix to 2% steps to avoid per-frame allocations
     val cachedImageBitmap = remember(bitmap) { bitmap?.asImageBitmap() }
     val quantizedStep = (progress * 50f).roundToInt().coerceIn(0, 50)
@@ -541,6 +552,13 @@ private fun DevelopingPolaroidCard(
 
     val frameConfig = format.frameConfig
     val isBorderless = !frameConfig.borderSpec.hasPaperBorder
+    val sampledCornerIsLight = remember(bitmap, isBorderless, signatureWatermark.position) {
+        if (isBorderless && signatureWatermark.enabled) {
+            frameRenderer.isCornerRegionLight(bitmap, signatureWatermark.position)
+        } else {
+            false
+        }
+    }
     val photoAspect = if (isBorderless) {
         bitmap?.takeUnless { it.isRecycled || it.width <= 0 || it.height <= 0 }
             ?.let { (it.width.toFloat() / it.height.toFloat()).coerceIn(0.50f, 1.90f) }
@@ -563,6 +581,11 @@ private fun DevelopingPolaroidCard(
     }
     val bottomPad = when {
         isBorderless -> 0.dp
+        signatureWatermark.enabled -> when (format) {
+            PhotoFormat.CLASSIC_POLAROID -> 14.dp
+            PhotoFormat.SQUARE_INSTANT -> 8.dp
+            else -> 10.dp
+        }
         format == PhotoFormat.CLASSIC_POLAROID -> 34.dp
         format == PhotoFormat.SQUARE_INSTANT -> 18.dp
         else -> 26.dp
@@ -608,6 +631,38 @@ private fun DevelopingPolaroidCard(
                         )
                     }
                 }
+            } else if (isBorderless) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .aspectRatio(photoAspect)
+                        .clip(RoundedCornerShape(14.dp))
+                ) {
+                    EmulsionPhotoWindow(
+                        imageBitmap = cachedImageBitmap,
+                        aspectRatio = photoAspect,
+                        progress = progress,
+                        colorFilter = developColorFilter
+                    )
+                    if (signatureWatermark.enabled) {
+                        Canvas(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .testTag("develop_borderless_signature_overlay")
+                        ) {
+                            drawIntoCanvas { canvas ->
+                                frameRenderer.drawBorderlessImageSignature(
+                                    canvas = canvas.nativeCanvas,
+                                    imageWidth = size.width,
+                                    imageHeight = size.height,
+                                    watermark = signatureWatermark,
+                                    hasDateStampInBottomRight = showDateStamp,
+                                    sampledCornerIsLight = sampledCornerIsLight
+                                )
+                            }
+                        }
+                    }
+                }
             } else {
                 EmulsionPhotoWindow(
                     imageBitmap = cachedImageBitmap,
@@ -618,11 +673,11 @@ private fun DevelopingPolaroidCard(
             }
 
             if (format.supportsCaption) {
-                Spacer(modifier = Modifier.height(14.dp))
+                Spacer(modifier = Modifier.height(10.dp))
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(34.dp),
+                        .height(30.dp),
                     contentAlignment = Alignment.Center
                 ) {
                     Text(
@@ -635,6 +690,28 @@ private fun DevelopingPolaroidCard(
                         maxLines = 1,
                         textAlign = TextAlign.Center
                     )
+                }
+            }
+
+            if (!isBorderless && signatureWatermark.enabled) {
+                Canvas(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(20.dp)
+                        .testTag("develop_framed_signature_overlay")
+                ) {
+                    drawIntoCanvas { canvas ->
+                        frameRenderer.drawRetroGradeSignature(
+                            canvas = canvas.nativeCanvas,
+                            areaLeft = 0f,
+                            areaTop = 0f,
+                            areaWidth = size.width,
+                            areaHeight = size.height,
+                            referencePhotoWidth = size.width,
+                            borderColorArgb = 0xFFFCFBF8.toInt(),
+                            watermark = signatureWatermark
+                        )
+                    }
                 }
             }
         }

@@ -149,9 +149,12 @@ class FinalAuditVerificationTest {
             }
         }
 
-        // Default state: Original White, Signature strictly OFF
+        // Default state: Original White, automatic RetroGrade Signature ON (Bottom Right, Small, 78%)
         assertEquals(PrintFrameRegistry.ORIGINAL_WHITE_ID, vm.uiState.value.editState.frameCustomization.frameId)
-        assertFalse("Signature watermark must default to OFF", vm.uiState.value.editState.signatureWatermark.enabled)
+        assertTrue("Signature watermark must default to ON for new captures", vm.uiState.value.editState.signatureWatermark.enabled)
+        assertEquals(SignaturePosition.BOTTOM_RIGHT, vm.uiState.value.editState.signatureWatermark.position)
+        assertEquals(SignatureSize.SMALL, vm.uiState.value.editState.signatureWatermark.size)
+        assertEquals(SignatureWatermarkConfig.DEFAULT_OPACITY, vm.uiState.value.editState.signatureWatermark.opacity, 0.01f)
 
         // Switch frame -> Vintage Aged Polaroid -> Modern Editorial -> Undo -> Redo
         vm.selectPrintFrame(PrintFrameRegistry.findById(PrintFrameRegistry.AGED_POLAROID_ID))
@@ -168,7 +171,9 @@ class FinalAuditVerificationTest {
         vm.redo()
         assertEquals(PrintFrameRegistry.EDITORIAL_ID, vm.uiState.value.editState.frameCustomization.frameId)
 
-        // Enable RetroGrade signature & customize position/size/opacity
+        // Toggle OFF then back ON & customize position/size/opacity per-photo
+        vm.setSignatureEnabled(false)
+        assertFalse(vm.uiState.value.editState.signatureWatermark.enabled)
         vm.setSignatureEnabled(true)
         vm.setSignaturePosition(SignaturePosition.BOTTOM_CENTER)
         vm.setSignatureSize(SignatureSize.SMALL)
@@ -179,14 +184,6 @@ class FinalAuditVerificationTest {
         assertEquals(SignaturePosition.BOTTOM_CENTER, vm.uiState.value.editState.signatureWatermark.position)
         assertEquals(SignatureSize.SMALL, vm.uiState.value.editState.signatureWatermark.size)
         assertEquals(0.75f, vm.uiState.value.editState.signatureWatermark.opacity, 0.01f)
-
-        // Wait for signature preference to persist in DataStore
-        withTimeout(3_000L) {
-            while (!settingsRepository.settingsFlow.first().signatureWatermarkPreference.enabled) {
-                Shadows.shadowOf(Looper.getMainLooper()).idle()
-                delay(20L)
-            }
-        }
 
         // Save edits and verify original capture file was NEVER altered
         var savedComplete = false
@@ -254,9 +251,14 @@ class FinalAuditVerificationTest {
             }
         }
 
-        // Standard mode is strictly borderless and unsigned by default
+        // Standard mode is strictly borderless with automatic subtle signature enabled by default
         assertFalse(vm.uiState.value.editState.frameCustomization.addFrameToStandard)
+        assertTrue(vm.uiState.value.editState.signatureWatermark.enabled)
+
+        // User can manually turn off signature on this Standard photo without affecting borderless status
+        vm.setSignatureEnabled(false)
         assertFalse(vm.uiState.value.editState.signatureWatermark.enabled)
+        assertFalse(vm.uiState.value.editState.frameCustomization.addFrameToStandard)
 
         // User opts in to adding a print border on Standard photo
         vm.toggleAddFrameToStandard()

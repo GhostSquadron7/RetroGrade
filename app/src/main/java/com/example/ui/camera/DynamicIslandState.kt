@@ -9,6 +9,7 @@ import com.example.data.model.PolaroidFrameStyle
 import com.example.data.model.StandardAspectRatio
 import com.example.data.model.StripCaptureMode
 import com.example.data.model.StripPanelEditState
+import com.example.frame.SignatureWatermarkConfig
 import com.example.preset.PresetRegistry
 
 /**
@@ -42,6 +43,8 @@ data class DynamicIslandSession(
     val filter: FilmFilter = FilmFilter.POLAROID_600,
     val presetId: String = PresetRegistry.defaultCameraPreset.id,
     val frameStyle: PolaroidFrameStyle = PolaroidFrameStyle.CLASSIC_WHITE,
+    val showDateStamp: Boolean = true,
+    val signatureWatermark: SignatureWatermarkConfig = SignatureWatermarkConfig.DEFAULT,
     val previewBitmap: Bitmap? = null,
     val stripCaptureMode: StripCaptureMode = StripCaptureMode.SINGLE_SHOT,
     val stripPanels: List<StripPanelEditState> = emptyList(),

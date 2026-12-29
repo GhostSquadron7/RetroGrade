@@ -790,9 +790,9 @@ class UniversalCameraEngineTest {
         assertFalse("Physical smartphones must NEVER enable simulated lenses", EmulatorDemoLensRegistry.isDemoModeAllowed(isDebugBuild = true, isEmulator = false, settingEnabled = true))
         assertFalse("Release builds must NEVER enable simulated lenses", EmulatorDemoLensRegistry.isDemoModeAllowed(isDebugBuild = false, isEmulator = true, settingEnabled = true))
 
-        // Verify all 6 requested demo presets are defined (0.5x, 1x, 2x, 3x, 5x, 10x)
+        // Verify all 6 requested demo presets are defined (0.5x, 1x, 2x, 3x, 6x, 8x)
         assertEquals(
-            listOf("0.5×", "1×", "2×", "3×", "5×", "10×"),
+            listOf("0.5×", "1×", "2×", "3×", "6×", "8×"),
             EmulatorDemoLensRegistry.demoLenses.map { it.magnificationLabel }
         )
 
@@ -816,7 +816,7 @@ class UniversalCameraEngineTest {
         vm.onHardwareProfileDiscovered(phoneProfile)
         assertFalse(vm.uiState.value.isEmulatorLensDemoActive)
 
-        // 2. Emulator profile in debug build: demo mode is active, and selecting simulated 5x
+        // 2. Emulator profile in debug build: demo mode is active, and selecting simulated 6x / 8x
         //    ONLY updates UI demo selection without ever altering activePhysicalLens!
         val emuProfile = analyze(
             mapOf("0" to makeSnapshot("0", facing = CameraFacingKind.BACK, focalMm = listOf(5.0f), sensorW = 4.8f, sensorH = 3.6f, maxJpeg = Size(1280, 720))),
@@ -827,10 +827,13 @@ class UniversalCameraEngineTest {
         assertTrue(vm.uiState.value.isEmulatorLensDemoActive)
 
         val realActiveBefore = vm.uiState.value.activePhysicalLens
-        val demo5x = EmulatorDemoLensRegistry.demoLenses.first { it.magnificationLabel == "5×" }
-        vm.selectEmulatorDemoLens(demo5x)
+        val demo6x = EmulatorDemoLensRegistry.demoLenses.first { it.magnificationLabel == "6×" }
+        vm.selectEmulatorDemoLens(demo6x)
+        assertEquals(demo6x.id, vm.uiState.value.selectedEmulatorDemoLens.id)
 
-        assertEquals(demo5x.id, vm.uiState.value.selectedEmulatorDemoLens.id)
+        val demo8x = EmulatorDemoLensRegistry.demoLenses.first { it.magnificationLabel == "8×" }
+        vm.selectEmulatorDemoLens(demo8x)
+        assertEquals(demo8x.id, vm.uiState.value.selectedEmulatorDemoLens.id)
         assertEquals(
             "Simulated emulator lens selection must NEVER modify real activePhysicalLens or EXIF lens source",
             realActiveBefore,

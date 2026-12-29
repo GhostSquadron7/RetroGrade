@@ -92,7 +92,7 @@ object OpticalCalibrationMath {
     fun snapDisplayMagnification(rawMag: Float): Float {
         if (!rawMag.isFinite() || rawMag <= 0f) return 1f
         val canonicalAnchors = floatArrayOf(
-            0.5f, 0.6f, 0.7f, 1.0f, 2.0f, 2.5f, 3.0f, 3.2f, 3.5f, 3.7f, 4.0f, 4.3f, 5.0f, 6.0f, 10.0f
+            0.5f, 0.6f, 0.7f, 1.0f, 2.0f, 2.5f, 3.0f, 3.2f, 3.5f, 3.7f, 4.0f, 4.3f, 5.0f, 6.0f, 8.0f, 10.0f
         )
         for (anchor in canonicalAnchors) {
             val tolerance = when {

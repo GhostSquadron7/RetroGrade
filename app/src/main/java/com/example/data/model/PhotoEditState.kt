@@ -334,7 +334,7 @@ data class PhotoEditState(
                 frameStyle = fallbackStyle,
                 caption = fallbackCaption,
                 frameCustomization = FrameCustomizationState.fromLegacyFrameStyle(fallbackStyle),
-                signatureWatermark = SignatureWatermarkConfig.DEFAULT
+                signatureWatermark = SignatureWatermarkConfig.DISABLED
             )
             if (json.isNullOrBlank()) return defaults
 

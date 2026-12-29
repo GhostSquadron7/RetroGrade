@@ -42,6 +42,7 @@ import com.example.data.model.PolaroidFrameStyle
 import com.example.data.model.StandardAspectRatio
 import com.example.data.model.StripCaptureMode
 import com.example.data.model.StripPanelEditState
+import com.example.frame.SignatureWatermarkConfig
 import com.example.imaging.PolaroidImageProcessor
 import com.example.performance.EffectivePerformanceProfile
 import com.example.performance.PerformanceConfig
@@ -719,6 +720,8 @@ class CameraViewModel(
                 filter = chosenFilter,
                 presetId = chosenPreset.id,
                 frameStyle = PolaroidFrameStyle.CLASSIC_WHITE,
+                showDateStamp = showDateStamp,
+                signatureWatermark = SignatureWatermarkConfig.DEFAULT,
                 previewBitmap = gradedPreview,
                 stripCaptureMode = StripCaptureMode.SINGLE_SHOT,
                 stripPanels = emptyList(),
@@ -880,6 +883,8 @@ class CameraViewModel(
                 filter = firstPreset.legacyFilter,
                 presetId = firstPreset.id,
                 frameStyle = PolaroidFrameStyle.CLASSIC_WHITE,
+                showDateStamp = showDateStamp,
+                signatureWatermark = SignatureWatermarkConfig.DEFAULT,
                 previewBitmap = gradedPreviews.first(),
                 stripCaptureMode = StripCaptureMode.TRIPLE_SHOT,
                 stripPanels = panels,
@@ -1025,7 +1030,8 @@ class CameraViewModel(
                 standardAspectRatio = session.standardAspectRatio,
                 capturedInLandscape = session.capturedInLandscape,
                 stripCaptureMode = session.stripCaptureMode,
-                stripPanels = session.stripPanels
+                stripPanels = session.stripPanels,
+                signatureWatermark = session.signatureWatermark
             )
             return photoRepository.saveEditedPhoto(existingId, editState)
         }
@@ -1036,7 +1042,8 @@ class CameraViewModel(
                 frameStyle = session.frameStyle,
                 caption = session.caption,
                 showDateStamp = currentSettings.showDateStamp,
-                autoExportToGallery = currentSettings.autoSaveToDeviceGallery
+                autoExportToGallery = currentSettings.autoSaveToDeviceGallery,
+                signatureWatermark = session.signatureWatermark
             )
         } else {
             photoRepository.saveCapturedPhoto(
@@ -1049,7 +1056,8 @@ class CameraViewModel(
                 autoExportToGallery = currentSettings.autoSaveToDeviceGallery,
                 presetId = session.presetId,
                 standardAspectRatio = session.standardAspectRatio,
-                capturedInLandscape = session.capturedInLandscape
+                capturedInLandscape = session.capturedInLandscape,
+                signatureWatermark = session.signatureWatermark
             )
         }
         result.onSuccess { entity ->
@@ -1655,7 +1663,7 @@ class CameraViewModel(
         if (current.activePhysicalLens?.id == lens.id) {
             if (current.sensorRelativeZoom > 1.01f || current.activeZoomKind != ActiveZoomKind.OPTICAL) {
                 soundAndHaptics.playButtonTap()
-                val nativeZoom = lens.opticalMagnification
+                val nativeZoom = lens.opticalMagnification.coerceAtMost(HybridZoomEngine.MAX_OVERALL_ZOOM)
                 _uiState.update { state ->
                     state.copy(
                         zoomRatio = nativeZoom,
@@ -1691,7 +1699,11 @@ class CameraViewModel(
                 zoomMode = state.zoomMode,
                 restrictedLensIds = state.restrictedLensIds
             )
-            val nativeMag = lens.opticalMagnification
+            val nativeMag = lens.opticalMagnification.coerceAtMost(HybridZoomEngine.MAX_OVERALL_ZOOM)
+            val fallbackMax = if (lens.isVariableOpticalZoom) {
+                (lens.maxOpticalFocalLengthMm / lens.minOpticalFocalLengthMm.coerceAtLeast(0.1f))
+                    .coerceIn(1f, HybridZoomEngine.MAX_OVERALL_ZOOM)
+            } else 1f
             state.copy(
                 activePhysicalLens = lens,
                 activeCamera = lens.toLegacyDescriptor(state.hardwareProfile?.isEmulator == true),
@@ -1699,9 +1711,7 @@ class CameraViewModel(
                 isSwitchingLens = true,
                 zoomRatio = nativeMag,
                 minZoomRatio = zoomRange?.minZoom ?: 1f,
-                maxZoomRatio = zoomRange?.maxZoom ?: if (lens.isVariableOpticalZoom) {
-                    (lens.maxOpticalFocalLengthMm / lens.minOpticalFocalLengthMm.coerceAtLeast(0.1f)).coerceAtLeast(1f)
-                } else 1f,
+                maxZoomRatio = (zoomRange?.maxZoom ?: fallbackMax).coerceAtMost(HybridZoomEngine.MAX_OVERALL_ZOOM),
                 sensorRelativeZoom = 1f,
                 useLogicalZoom = lens.routingMode == com.example.camera.CameraRoutingMode.LOGICAL_ZOOM_RATIO_VERIFIED,
                 activeZoomKind = ActiveZoomKind.OPTICAL,
@@ -1871,9 +1881,19 @@ class CameraViewModel(
     fun updateVariableOpticalFocalLength(focalMm: Float) {
         val lens = _uiState.value.activePhysicalLens ?: return
         if (!lens.isVariableOpticalZoom || !focalMm.isFinite()) return
-        val clamped = focalMm.coerceIn(lens.minOpticalFocalLengthMm, lens.maxOpticalFocalLengthMm)
+        val maxAllowedFocalFor10x = if (lens.opticalMagnification > 0.1f) {
+            lens.primaryFocalLengthMm * (HybridZoomEngine.MAX_OVERALL_ZOOM / lens.opticalMagnification)
+        } else {
+            lens.maxOpticalFocalLengthMm
+        }
+        val upperFocal = minOf(lens.maxOpticalFocalLengthMm, maxAllowedFocalFor10x)
+            .coerceAtLeast(lens.minOpticalFocalLengthMm)
+        val clamped = focalMm.coerceIn(lens.minOpticalFocalLengthMm, upperFocal)
+        val effectiveMag = (lens.opticalMagnification * (clamped / lens.primaryFocalLengthMm.coerceAtLeast(0.1f)))
+            .coerceAtMost(HybridZoomEngine.MAX_OVERALL_ZOOM)
         _uiState.update { state ->
             state.copy(
+                zoomRatio = effectiveMag,
                 manualControls = state.manualControls.copy(selectedOpticalFocalLengthMm = clamped)
             )
         }
@@ -2063,7 +2083,13 @@ class CameraViewModel(
         val profile = state.hardwareProfile
         if (profile == null) {
             if (!state.supportsZoom) return
-            _uiState.update { it.copy(zoomRatio = targetZoom.coerceIn(it.minZoomRatio, it.maxZoomRatio)) }
+            _uiState.update {
+                val safeMax = it.maxZoomRatio.coerceAtMost(HybridZoomEngine.MAX_OVERALL_ZOOM)
+                it.copy(
+                    maxZoomRatio = safeMax,
+                    zoomRatio = HybridZoomEngine.clampOverallZoom(targetZoom, it.minZoomRatio, safeMax)
+                )
+            }
             return
         }
 
@@ -2159,11 +2185,17 @@ class CameraViewModel(
     }
 
     fun updateZoomBounds(minZoom: Float, maxZoom: Float, currentZoom: Float) {
+        val safeMin = minZoom.takeIf { it.isFinite() }
+            ?.coerceIn(0.25f, HybridZoomEngine.MAX_OVERALL_ZOOM)
+            ?: 1f
+        val safeMax = maxZoom.takeIf { it.isFinite() }
+            ?.coerceIn(safeMin.coerceAtLeast(1f), HybridZoomEngine.MAX_OVERALL_ZOOM)
+            ?: safeMin.coerceAtLeast(1f)
         _uiState.update {
             it.copy(
-                minZoomRatio = minZoom.coerceAtLeast(0.25f),
-                maxZoomRatio = maxZoom.coerceAtLeast(1f),
-                zoomRatio = currentZoom.coerceIn(minZoom, maxZoom)
+                minZoomRatio = safeMin,
+                maxZoomRatio = safeMax,
+                zoomRatio = HybridZoomEngine.clampOverallZoom(currentZoom, safeMin, safeMax)
             )
         }
     }
@@ -2171,24 +2203,29 @@ class CameraViewModel(
     fun setZoomRatio(zoom: Float) {
         if (!zoom.isFinite()) return
         val state = _uiState.value
+        val clampedInput = zoom.coerceAtMost(HybridZoomEngine.MAX_OVERALL_ZOOM)
         if (state.hardwareProfile != null) {
             if (state.zoomMode == CameraZoomMode.OPTICAL_ONLY &&
                 state.activePhysicalLens?.isVariableOpticalZoom != true
             ) {
                 return
             }
-            selectZoomLevel(targetZoom = zoom, playFeedback = false)
+            selectZoomLevel(targetZoom = clampedInput, playFeedback = false)
             return
         }
         _uiState.update {
-            it.copy(zoomRatio = zoom.coerceIn(it.minZoomRatio, it.maxZoomRatio))
+            val safeMax = it.maxZoomRatio.coerceAtMost(HybridZoomEngine.MAX_OVERALL_ZOOM)
+            it.copy(
+                maxZoomRatio = safeMax,
+                zoomRatio = HybridZoomEngine.clampOverallZoom(clampedInput, it.minZoomRatio, safeMax)
+            )
         }
     }
 
     /**
      * Continuous pinch-to-zoom handler:
      * - In [CameraZoomMode.SMART_HYBRID]: smoothly scales magnification across native optical
-     *   lenses and hardware-supported digital zoom (for both front & rear cameras).
+     *   lenses and hardware-supported digital zoom (for both front & rear cameras), capped at 10×.
      * - In [CameraZoomMode.OPTICAL_ONLY]: strictly disabled for fixed-focal lenses and ONLY
      *   adjusts optical focal length on genuine variable-optical lenses.
      */
@@ -2204,18 +2241,101 @@ class CameraViewModel(
                 return
             }
             if (!state.supportsZoom) return
-            val targetZoom = (state.zoomRatio * scaleFactor).coerceIn(
-                state.activeZoomRange.minZoom,
-                state.activeZoomRange.maxZoom
+            val rangeMax = state.activeZoomRange.maxZoom.coerceAtMost(HybridZoomEngine.MAX_OVERALL_ZOOM)
+            val targetZoom = HybridZoomEngine.clampOverallZoom(
+                zoom = state.zoomRatio * scaleFactor,
+                minZoom = state.activeZoomRange.minZoom,
+                maxZoom = rangeMax
             )
+            if (kotlin.math.abs(targetZoom - state.zoomRatio) < 0.002f) return
             selectZoomLevel(targetZoom = targetZoom, playFeedback = false)
             return
         }
         _uiState.update {
             if (!it.supportsZoom) return@update it
-            val next = (it.zoomRatio * scaleFactor).coerceIn(it.minZoomRatio, it.maxZoomRatio)
-            it.copy(zoomRatio = next)
+            val safeMax = it.maxZoomRatio.coerceAtMost(HybridZoomEngine.MAX_OVERALL_ZOOM)
+            val next = HybridZoomEngine.clampOverallZoom(
+                zoom = it.zoomRatio * scaleFactor,
+                minZoom = it.minZoomRatio,
+                maxZoom = safeMax
+            )
+            if (kotlin.math.abs(next - it.zoomRatio) < 0.002f) return@update it
+            it.copy(maxZoomRatio = safeMax, zoomRatio = next)
         }
+    }
+
+    /**
+     * Smooth, responsive hardware volume-button zoom step respecting:
+     * - RetroGrade's 10× maximum overall zoom ceiling and the active facing's true hardware range.
+     * - [CameraZoomMode.OPTICAL_ONLY]: steps strictly between verified optical lenses (or optical focal length).
+     * - [CameraZoomMode.SMART_HYBRID]: steps smoothly on a logarithmic progression with gentle milestone snapping.
+     */
+    fun stepZoomByHardwareButton(zoomIn: Boolean): Boolean {
+        val state = _uiState.value
+        if (state.isCapturing) return false
+
+        val profile = state.hardwareProfile
+        if (profile != null && state.zoomMode == CameraZoomMode.OPTICAL_ONLY) {
+            val activeLens = state.activePhysicalLens
+            if (activeLens?.isVariableOpticalZoom == true) {
+                val curFocal = state.manualControls.selectedOpticalFocalLengthMm ?: activeLens.primaryFocalLengthMm
+                val factor = if (zoomIn) 1.15f else 1f / 1.15f
+                updateVariableOpticalFocalLength(curFocal * factor)
+                soundAndHaptics.playButtonTap()
+                return true
+            }
+            val opticalCandidates = state.visibleOpticalLenses
+                .filter {
+                    it.lensType != com.example.camera.LensType.MACRO &&
+                        it.lensType != com.example.camera.LensType.MONOCHROME &&
+                        it.opticalMagnification <= HybridZoomEngine.MAX_OVERALL_ZOOM + 0.05f
+                }
+                .sortedBy { it.opticalMagnification }
+            if (opticalCandidates.size <= 1) return false
+            val currentIdx = opticalCandidates.indexOfFirst { it.id == activeLens?.id }
+                .takeIf { it >= 0 }
+                ?: opticalCandidates.indexOfFirst { kotlin.math.abs(it.opticalMagnification - state.zoomRatio) < 0.15f }
+                    .coerceAtLeast(0)
+            val nextIdx = (currentIdx + if (zoomIn) 1 else -1).coerceIn(0, opticalCandidates.lastIndex)
+            if (nextIdx == currentIdx) return false
+            selectPhysicalLens(opticalCandidates[nextIdx])
+            return true
+        }
+
+        val rangeMin = state.activeZoomRange.minZoom
+        val rangeMax = state.activeZoomRange.maxZoom.coerceAtMost(HybridZoomEngine.MAX_OVERALL_ZOOM)
+        if (!state.supportsZoom || rangeMax <= rangeMin + 0.05f) return false
+
+        val current = state.zoomRatio.coerceIn(rangeMin, rangeMax)
+        if (zoomIn && current >= rangeMax - 0.02f) return false
+        if (!zoomIn && current <= rangeMin + 0.02f) return false
+
+        val factor = if (zoomIn) 1.18f else 1f / 1.18f
+        val rawNext = (current * factor).coerceIn(rangeMin, rangeMax)
+
+        // Gently snap to a clean optical/hybrid stop when stepping right next to it
+        val milestoneTarget = state.zoomStops
+            .map { it.magnification }
+            .filter { it in rangeMin..rangeMax }
+            .firstOrNull { stopMag ->
+                val isInStepDirection = if (zoomIn) stopMag > current + 0.03f else stopMag < current - 0.03f
+                isInStepDirection && kotlin.math.abs(rawNext - stopMag) / stopMag.coerceAtLeast(0.5f) <= 0.09f
+            }
+        val snappedNext = (milestoneTarget ?: rawNext).coerceIn(rangeMin, rangeMax)
+        if (kotlin.math.abs(snappedNext - current) < 0.01f) return false
+
+        if (profile != null) {
+            selectZoomLevel(targetZoom = snappedNext, playFeedback = true)
+        } else {
+            soundAndHaptics.playButtonTap()
+            _uiState.update {
+                it.copy(
+                    maxZoomRatio = rangeMax,
+                    zoomRatio = snappedNext
+                )
+            }
+        }
+        return true
     }
 
     fun setCameraError(message: String?) {

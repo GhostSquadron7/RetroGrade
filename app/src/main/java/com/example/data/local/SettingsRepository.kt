@@ -7,11 +7,13 @@ import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.floatPreferencesKey
+import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.core.stringSetPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import com.example.camera.CameraZoomMode
 import com.example.camera.LensDisplayMode
+import com.example.camera.VolumeButtonAction
 import com.example.data.model.PhotoFormat
 import com.example.data.model.StandardAspectRatio
 import com.example.data.model.StripCaptureMode
@@ -52,7 +54,13 @@ data class UserSettings(
     val recentPresetIds: List<String> = emptyList(),
     val lensDisplayMode: LensDisplayMode = LensDisplayMode.MAGNIFICATION,
     val zoomMode: CameraZoomMode = CameraZoomMode.SMART_HYBRID,
-    val signatureWatermarkPreference: SignatureWatermarkConfig = SignatureWatermarkConfig.DEFAULT
+    val volumeButtonAction: VolumeButtonAction = VolumeButtonAction.SHUTTER_BOTH,
+    val signatureWatermarkPreference: SignatureWatermarkConfig = SignatureWatermarkConfig.DEFAULT,
+    val autoCheckUpdatesEnabled: Boolean = false,
+    val lastUpdateCheckTimestampMs: Long = 0L,
+    val lastUpdateCheckEtag: String = "",
+    val cachedReleaseJson: String = "",
+    val lastObservedVersionCode: Long = 0L
 )
 
 class SettingsRepository(private val context: Context) {
@@ -79,10 +87,16 @@ class SettingsRepository(private val context: Context) {
         val RECENT_PRESET_IDS = stringPreferencesKey("recent_preset_ids")
         val LENS_DISPLAY_MODE = stringPreferencesKey("lens_display_mode")
         val ZOOM_MODE = stringPreferencesKey("camera_zoom_mode")
+        val VOLUME_BUTTON_ACTION = stringPreferencesKey("volume_button_action")
         val SIGNATURE_ENABLED = booleanPreferencesKey("signature_watermark_enabled")
         val SIGNATURE_POSITION = stringPreferencesKey("signature_watermark_position")
         val SIGNATURE_SIZE = stringPreferencesKey("signature_watermark_size")
         val SIGNATURE_OPACITY = floatPreferencesKey("signature_watermark_opacity")
+        val AUTO_CHECK_UPDATES = booleanPreferencesKey("auto_check_updates_enabled")
+        val LAST_UPDATE_CHECK_MS = longPreferencesKey("last_update_check_ms")
+        val LAST_UPDATE_ETAG = stringPreferencesKey("last_update_check_etag")
+        val CACHED_RELEASE_JSON = stringPreferencesKey("cached_github_release_json")
+        val LAST_OBSERVED_VERSION_CODE = longPreferencesKey("last_observed_version_code")
     }
 
     val settingsFlow: Flow<UserSettings> = context.snaporaDataStore.data
@@ -130,13 +144,19 @@ class SettingsRepository(private val context: Context) {
                 recentPresetIds = recents,
                 lensDisplayMode = lensMode,
                 zoomMode = CameraZoomMode.fromName(prefs[Keys.ZOOM_MODE]),
+                volumeButtonAction = VolumeButtonAction.fromName(prefs[Keys.VOLUME_BUTTON_ACTION]),
                 signatureWatermarkPreference = SignatureWatermarkConfig(
                     enabled = prefs[Keys.SIGNATURE_ENABLED] ?: false,
                     position = SignaturePosition.fromName(prefs[Keys.SIGNATURE_POSITION]),
                     size = SignatureSize.fromName(prefs[Keys.SIGNATURE_SIZE]),
                     opacity = (prefs[Keys.SIGNATURE_OPACITY] ?: SignatureWatermarkConfig.DEFAULT_OPACITY)
                         .coerceIn(SignatureWatermarkConfig.MIN_OPACITY, SignatureWatermarkConfig.MAX_OPACITY)
-                )
+                ),
+                autoCheckUpdatesEnabled = prefs[Keys.AUTO_CHECK_UPDATES] ?: false,
+                lastUpdateCheckTimestampMs = prefs[Keys.LAST_UPDATE_CHECK_MS] ?: 0L,
+                lastUpdateCheckEtag = prefs[Keys.LAST_UPDATE_ETAG].orEmpty(),
+                cachedReleaseJson = prefs[Keys.CACHED_RELEASE_JSON].orEmpty(),
+                lastObservedVersionCode = prefs[Keys.LAST_OBSERVED_VERSION_CODE] ?: 0L
             )
         }
 
@@ -304,6 +324,10 @@ class SettingsRepository(private val context: Context) {
         editPrefs { it[Keys.ZOOM_MODE] = mode.name }
     }
 
+    suspend fun setVolumeButtonAction(action: VolumeButtonAction) {
+        editPrefs { it[Keys.VOLUME_BUTTON_ACTION] = action.name }
+    }
+
     suspend fun setStripCaptureMode(mode: StripCaptureMode) {
         editPrefs { it[Keys.STRIP_CAPTURE_MODE] = mode.name }
     }
@@ -325,5 +349,29 @@ class SettingsRepository(private val context: Context) {
             prefs[Keys.SIGNATURE_SIZE] = config.size.name
             prefs[Keys.SIGNATURE_OPACITY] = config.clampedOpacity
         }
+    }
+
+    suspend fun setAutoCheckUpdatesEnabled(enabled: Boolean) {
+        editPrefs { it[Keys.AUTO_CHECK_UPDATES] = enabled }
+    }
+
+    suspend fun recordUpdateCheckResult(
+        checkedAtMs: Long,
+        etag: String?,
+        cachedReleaseJson: String?
+    ) {
+        editPrefs { prefs ->
+            prefs[Keys.LAST_UPDATE_CHECK_MS] = checkedAtMs
+            if (!etag.isNullOrBlank()) {
+                prefs[Keys.LAST_UPDATE_ETAG] = etag
+            }
+            if (!cachedReleaseJson.isNullOrBlank()) {
+                prefs[Keys.CACHED_RELEASE_JSON] = cachedReleaseJson
+            }
+        }
+    }
+
+    suspend fun setLastObservedVersionCode(versionCode: Long) {
+        editPrefs { it[Keys.LAST_OBSERVED_VERSION_CODE] = versionCode }
     }
 }

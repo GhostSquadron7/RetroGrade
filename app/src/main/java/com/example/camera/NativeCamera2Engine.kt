@@ -229,8 +229,15 @@ class NativeCamera2Engine(
             latestPreview3ATelemetry = Flash3ATelemetry(activePhysicalCameraId = lens.physicalCameraId)
             currentPerformanceProfile = performanceProfile
             currentZoomMode = zoomMode
+            val maxSensorRel = HybridZoomEngine.maxPermittedSensorRelativeZoom(lens)
             currentRequestedOverallZoom = requestedOverallZoom
+                .takeIf { it.isFinite() && it > 0f }
+                ?.coerceAtMost(HybridZoomEngine.MAX_OVERALL_ZOOM)
+                ?: lens.opticalMagnification.coerceAtMost(HybridZoomEngine.MAX_OVERALL_ZOOM)
             currentSensorRelativeZoom = sensorRelativeZoom
+                .takeIf { it.isFinite() && it > 0f }
+                ?.coerceAtMost(maxSensorRel)
+                ?: 1f
             currentUseLogicalZoom = useLogicalZoom
             currentZoomSelectionReason = zoomSelectionReason
             currentActiveCropRect = null
@@ -659,9 +666,16 @@ class NativeCamera2Engine(
         }
 
         if (lens.isVariableOpticalZoom && controls.selectedOpticalFocalLengthMm != null) {
+            val maxFocalFor10x = if (lens.opticalMagnification > 0.1f) {
+                lens.primaryFocalLengthMm * (HybridZoomEngine.MAX_OVERALL_ZOOM / lens.opticalMagnification)
+            } else {
+                lens.maxOpticalFocalLengthMm
+            }
+            val upperFocal = minOf(lens.maxOpticalFocalLengthMm, maxFocalFor10x)
+                .coerceAtLeast(lens.minOpticalFocalLengthMm)
             val clamped = controls.selectedOpticalFocalLengthMm.coerceIn(
                 lens.minOpticalFocalLengthMm,
-                lens.maxOpticalFocalLengthMm
+                upperFocal
             )
             builder.set(CaptureRequest.LENS_FOCAL_LENGTH, clamped)
         }
@@ -687,16 +701,18 @@ class NativeCamera2Engine(
         // 4. Exposure & Synchronized Flash Control
         //    Normal preview keeps FLASH_MODE_OFF and CONTROL_AE_MODE_ON (or OFF in manual PRO mode).
         //    During capture-scoped flash sequences, explicit [flashOverrides] enforce compatible AE + Flash pairings.
+        val isoRange = caps.isoRange
+        val exposureRange = caps.exposureTimeRangeNs
         val effectiveManualExposure = controls.isManualExposureActive &&
             caps.supportsManualSensor &&
-            caps.isoRange != null &&
-            caps.exposureTimeRangeNs != null
+            isoRange != null &&
+            exposureRange != null
 
         if (effectiveManualExposure) {
             builder.set(CaptureRequest.CONTROL_AE_MODE, CameraMetadata.CONTROL_AE_MODE_OFF)
-            val iso = (controls.manualIso ?: 200).coerceIn(caps.isoRange!!.lower, caps.isoRange.upper)
+            val iso = (controls.manualIso ?: 200).coerceIn(isoRange.lower, isoRange.upper)
             val expNs = (controls.manualExposureTimeNs ?: 16_666_666L)
-                .coerceIn(caps.exposureTimeRangeNs!!.lower, caps.exposureTimeRangeNs.upper)
+                .coerceIn(exposureRange.lower, exposureRange.upper)
             builder.set(CaptureRequest.SENSOR_SENSITIVITY, iso)
             builder.set(CaptureRequest.SENSOR_EXPOSURE_TIME, expNs)
             val requestedFlash = if (caps.hasFlashUnit) {
@@ -885,15 +901,31 @@ class NativeCamera2Engine(
     ) {
         val handler = cameraHandler ?: return
         handler.post {
+            val activeLens = currentLens
+            val maxSensorRel = activeLens?.let { HybridZoomEngine.maxPermittedSensorRelativeZoom(it) }
+                ?: HybridZoomEngine.MAX_OVERALL_ZOOM
+            val clampedOverall = requestedOverallZoom
+                .takeIf { it.isFinite() && it > 0f }
+                ?.coerceAtMost(HybridZoomEngine.MAX_OVERALL_ZOOM)
+                ?: 1f
+            val clampedSensorRel = sensorRelativeZoom
+                .takeIf { it.isFinite() && it > 0f }
+                ?.coerceAtMost(maxSensorRel)
+                ?: 1f
+            val zoomUnchanged = currentZoomMode == zoomMode &&
+                kotlin.math.abs(currentRequestedOverallZoom - clampedOverall) < 0.002f &&
+                kotlin.math.abs(currentSensorRelativeZoom - clampedSensorRel) < 0.002f &&
+                currentUseLogicalZoom == useLogicalZoom
             currentZoomMode = zoomMode
-            currentRequestedOverallZoom = requestedOverallZoom
-            currentSensorRelativeZoom = sensorRelativeZoom
+            currentRequestedOverallZoom = clampedOverall
+            currentSensorRelativeZoom = clampedSensorRel
             currentUseLogicalZoom = useLogicalZoom
             currentZoomSelectionReason = selectionReason
+            if (zoomUnchanged) return@post
             if (isCaptureInFlight.get() && flashSyncController.isBusy) return@post
             val session = captureSession ?: return@post
             val device = cameraDevice ?: return@post
-            val lens = currentLens ?: return@post
+            val lens = activeLens ?: return@post
             val surface = activePreviewSurface ?: return@post
             startRepeatingPreview(session, device, lens, surface)
         }
@@ -1240,12 +1272,10 @@ class NativeCamera2Engine(
                         isStillCapture = false,
                         flashOverrides = null
                     )
-                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
-                        set(
-                            CaptureRequest.CONTROL_AE_PRECAPTURE_TRIGGER,
-                            CameraMetadata.CONTROL_AE_PRECAPTURE_TRIGGER_CANCEL
-                        )
-                    }
+                    set(
+                        CaptureRequest.CONTROL_AE_PRECAPTURE_TRIGGER,
+                        CameraMetadata.CONTROL_AE_PRECAPTURE_TRIGGER_CANCEL
+                    )
                     if (lens.capabilities.supportsAutofocus && currentManualControls.manualFocusNormalized == null) {
                         set(
                             CaptureRequest.CONTROL_AF_TRIGGER,

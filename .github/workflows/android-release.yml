@@ -7,9 +7,9 @@ on:
   workflow_dispatch:
     inputs:
       release_tag:
-        description: 'Version tag to publish (e.g. v1.2.0)'
+        description: 'Version tag to publish (e.g. v1.3.0)'
         required: true
-        default: 'v1.2.0'
+        default: 'v1.3.0'
 
 permissions:
   contents: write
@@ -31,8 +31,14 @@ jobs:
           else
             TAG="${GITHUB_REF_NAME}"
           fi
+          if [ "$TAG" = "v1.3.0" ]; then
+            TITLE="RetroGrade v1.3.0 – Creative Frames, Signature & In-App Updates"
+          else
+            TITLE="RetroGrade ${TAG}"
+          fi
           echo "tag=$TAG" >> "$GITHUB_OUTPUT"
-          echo "Publishing RetroGrade release for tag: $TAG"
+          echo "title=$TITLE" >> "$GITHUB_OUTPUT"
+          echo "Publishing RetroGrade release for tag: $TAG ($TITLE)"
 
       - name: Set up JDK 21
         uses: actions/setup-java@v4
@@ -95,7 +101,7 @@ jobs:
             echo "has_aab=false" >> "$GITHUB_OUTPUT"
           fi
 
-      - name: Verify RetroGrade.apk exists and record checksum
+      - name: Verify RetroGrade.apk, generate SHA-256 checksum & update.json metadata
         id: verify_apk
         run: |
           set -euo pipefail
@@ -103,11 +109,54 @@ jobs:
             echo "::error::dist/RetroGrade.apk is missing or empty — aborting GitHub Release."
             exit 1
           fi
+
           SHA256=$(sha256sum dist/RetroGrade.apk | awk '{print $1}')
+          SIZE_BYTES=$(stat -c%s dist/RetroGrade.apk)
           SIZE_HR=$(du -h dist/RetroGrade.apk | awk '{print $1}')
+          PUBLISHED_AT=$(date -u +"%Y-%m-%dT%H:%M:%SZ")
+
+          printf '%s  RetroGrade.apk\n' "$SHA256" > dist/RetroGrade.apk.sha256
+
+          python3 - "$SHA256" "$SIZE_BYTES" "$PUBLISHED_AT" <<'PYEOF'
+          import json, re, sys
+
+          sha256, size_bytes, published_at = sys.argv[1], int(sys.argv[2]), sys.argv[3]
+          with open("app/build.gradle.kts", "r", encoding="utf-8") as f:
+              gradle_text = f.read()
+
+          def extract(pattern, label):
+              m = re.search(pattern, gradle_text)
+              if not m:
+                  raise SystemExit(f"Failed to parse {label} from app/build.gradle.kts")
+              return m.group(1)
+
+          application_id = extract(r'applicationId\s*=\s*"([^"]+)"', "applicationId")
+          version_code = int(extract(r'versionCode\s*=\s*(\d+)', "versionCode"))
+          version_name = extract(r'versionName\s*=\s*"([^"]+)"', "versionName")
+          min_sdk = int(extract(r'minSdk\s*=\s*(\d+)', "minSdk"))
+
+          metadata = {
+              "versionName": version_name,
+              "versionCode": version_code,
+              "applicationId": application_id,
+              "minSdk": min_sdk,
+              "apkFileName": "RetroGrade.apk",
+              "apkSizeBytes": size_bytes,
+              "sha256": sha256,
+              "publishedAt": published_at,
+          }
+          with open("dist/update.json", "w", encoding="utf-8") as out:
+              json.dump(metadata, out, indent=2)
+              out.write("\n")
+
+          print("Generated dist/update.json:")
+          print(json.dumps(metadata, indent=2))
+          PYEOF
+
           echo "sha256=$SHA256" >> "$GITHUB_OUTPUT"
           echo "size=$SIZE_HR" >> "$GITHUB_OUTPUT"
-          echo "Verified dist/RetroGrade.apk ($SIZE_HR) — SHA-256: $SHA256"
+          echo "size_bytes=$SIZE_BYTES" >> "$GITHUB_OUTPUT"
+          echo "Verified dist/RetroGrade.apk ($SIZE_HR / $SIZE_BYTES bytes) — SHA-256: $SHA256"
 
       - name: Generate release notes with installation instructions
         run: |
@@ -126,12 +175,19 @@ jobs:
           fi
 
           cat <<EOF > dist/RELEASE_NOTES.md
-          # RetroGrade ${TAG}
+          # ${{ steps.meta.outputs.title }}
 
           **Authentic analog, Polaroid, Kodak, and Instax photography.**
 
           ${BADGE}
           ${WARNING_NOTE}
+
+          ## What's New in ${TAG}
+          - **New Poster Frame Collection (Edit → Frames):** Added 8 layered poster templates — Magazine Cover, Film Strip, Polaroid Stack, Postcard (with editable destination & postage stamp), Art Print (with editable serif headline), Film Poster, Scrapbook, and Vintage Cinema.
+          - **Automatic RetroGrade Signature Watermark:** Automatically enabled on every new capture across all modes (Bottom Right, Small, 78% opacity, adaptive contrast) with immediate post-capture preview and per-photo toggle in Edit → Signature while keeping original captures watermark-free.
+          - **Native GitHub In-App Updates (Settings → Check for Updates):** Check for stable releases from GitHub, view release notes and APK size, monitor streaming download progress, verify SHA-256 checksum & signing compatibility, and install updates in place without losing photos or settings.
+          - **Physical Volume Button Shutter & Zoom (Settings → Volume Button Action):** Capture with Volume Up/Down using the native camera pipeline (or configure Volume Up Only, Volume Down Only, Zoom Control, or System Volume) with anti-repeat protection and context-aware system volume restoration.
+          - **Refined Zoom Selector & 10× Maximum Hybrid Zoom Cap:** Updated quick-access zoom selector (`0.5× | 1× | 2× | 3× | 6× | 8×`, shown only when supported by the active camera) with an overall 10× maximum limit across continuous pinch, slider, and volume zoom while preserving optical-first lens switching.
 
           ## Direct Download
           - **Android APK:** [Download RetroGrade.apk](${DIRECT_URL})
@@ -139,30 +195,32 @@ jobs:
           - **SHA-256:** \`${SHA256}\`
           - **Application ID:** \`com.aistudio.snapora.vxkrmp\`
           - **Minimum Android Version:** Android 8.0 (API 26)
+          - **In-App Update Metadata:** \`update.json\` & \`RetroGrade.apk.sha256\` attached
 
-          ## How to Install on Android
-          1. Open the direct download link above on your Android phone to download **RetroGrade.apk**.
-          2. Tap the downloaded **RetroGrade.apk** file from your notifications or Files app.
-          3. If prompted, allow installation from your browser or Files app (**Settings → Install unknown apps**).
-          4. Tap **Install**, open **RetroGrade**, and grant Camera permission to start shooting with live analog presets.
+          ## How to Install or Update on Android
+          1. **Already installed RetroGrade?** Open **Settings → Check for Updates** inside the app to download, verify, and install this update in place without losing your photos or presets.
+          2. **First-time installation:** Download **RetroGrade.apk** above, tap it from notifications or Files, allow installation from your browser/Files app if prompted, and tap **Install**.
 
           ## Privacy
-          RetroGrade processes all camera photos and edits **100% locally on your device**. It requires no cloud account, no paid subscription, no ads, and no internet permission.
+          RetroGrade processes all camera photos, presets, frames, and edits **100% locally on your device**. No accounts, no subscriptions, no ads, and no cloud photo uploads — internet access is used strictly on demand when checking or downloading verified GitHub releases.
           EOF
 
-      - name: Upload RetroGrade.apk workflow artifact
+      - name: Upload RetroGrade release workflow artifacts
         uses: actions/upload-artifact@v4
         with:
           name: RetroGrade-release-${{ steps.meta.outputs.tag }}
-          path: dist/RetroGrade.apk
+          path: |
+            dist/RetroGrade.apk
+            dist/RetroGrade.apk.sha256
+            dist/update.json
           if-no-files-found: error
           retention-days: 30
 
-      - name: Publish normal GitHub Release with RetroGrade.apk
+      - name: Publish normal GitHub Release with RetroGrade.apk and update metadata
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ steps.meta.outputs.tag }}
-          name: RetroGrade ${{ steps.meta.outputs.tag }}
+          name: ${{ steps.meta.outputs.title }}
           body_path: dist/RELEASE_NOTES.md
           draft: false
           prerelease: false
@@ -170,5 +228,7 @@ jobs:
           generate_release_notes: true
           files: |
             dist/RetroGrade.apk
+            dist/RetroGrade.apk.sha256
+            dist/update.json
             dist/RetroGrade.aab
           fail_on_unmatched_files: false

@@ -4,10 +4,12 @@ import com.example.data.model.PolaroidFrameStyle
 import java.util.concurrent.CopyOnWriteArrayList
 
 /**
- * Centralized, extensible registry of RetroGrade's 12 curated post-capture print frames:
+ * Centralized, extensible registry of RetroGrade's 20 curated post-capture print frames:
  * - Original (1): Original White
  * - Vintage Heritage (5): Aged Polaroid, Vintage Paper, Retro Black, Film Negative, Old Postcard
  * - Modern Minimalist (6): Minimal White, Modern Matte, Pastel Cream, Sage Green, Editorial, Modern Outline
+ * - Poster Collection (8): Magazine Cover, Film Strip, Polaroid Stack, Postcard, Art Print,
+ *   Film Poster, Scrapbook, Vintage Cinema
  */
 object PrintFrameRegistry {
 
@@ -23,6 +25,21 @@ object PrintFrameRegistry {
     const val SAGE_GREEN_ID = "sage_green"
     const val EDITORIAL_ID = "editorial"
     const val MODERN_OUTLINE_ID = "modern_outline"
+
+    // 8 Poster Collection Frame IDs
+    const val POSTER_MAGAZINE_COVER_ID = "poster_magazine_cover"
+    const val POSTER_FILM_STRIP_ID = "poster_film_strip"
+    const val POSTER_POLAROID_STACK_ID = "poster_polaroid_stack"
+    const val POSTER_POSTCARD_ID = "poster_postcard"
+    const val POSTER_ART_PRINT_ID = "poster_art_print"
+    const val POSTER_FILM_POSTER_ID = "poster_film_poster"
+    const val POSTER_SCRAPBOOK_ID = "poster_scrapbook"
+    const val POSTER_VINTAGE_CINEMA_ID = "poster_vintage_cinema"
+
+    // Restricted Editable Text Slot Keys (strictly for ITALY / ITALIAN replacements)
+    const val POSTCARD_GREETING_PLACE_KEY = "postcard_greeting_place"
+    const val POSTCARD_STAMP_COUNTRY_KEY = "postcard_stamp_country"
+    const val ART_PRINT_TITLE_KEY = "art_print_title"
 
     private val customFrames = CopyOnWriteArrayList<PrintFrameDefinition>()
 
@@ -274,8 +291,207 @@ object PrintFrameRegistry {
         )
     )
 
+    private val posterFrames: List<PrintFrameDefinition> = listOf(
+        PrintFrameDefinition(
+            id = POSTER_MAGAZINE_COVER_ID,
+            name = "Magazine Cover",
+            shortName = "Magazine",
+            category = PrintFrameCategory.POSTER,
+            description = "Editorial print cover featuring RetroGrade Magazine masthead, VOL. 01 & ISSUE 07.",
+            defaultBorderColorArgb = 0xFFFBF8F2.toInt(),
+            defaultStrokeColorArgb = 0xFFDFD7C8.toInt(),
+            defaultInkColorArgb = 0xFF1F1C19.toInt(),
+            sideBorderScale = 0.88f,
+            topBorderScale = 2.05f,
+            bottomBorderScale = 1.12f,
+            defaultCornerRadiusFraction = 0.0f,
+            defaultTextureIntensity = 0.14f,
+            textureStyle = FrameTextureStyle.ARCHIVAL_COTTON,
+            decorationStyle = FrameDecorationStyle.POSTER_MAGAZINE_COVER,
+            supportsMemoryArea = false,
+            defaultShowMemoryArea = false,
+            legacyFrameStyle = PolaroidFrameStyle.CLASSIC_WHITE,
+            hasBuiltInBrandMark = true
+        ),
+        PrintFrameDefinition(
+            id = POSTER_FILM_STRIP_ID,
+            name = "Film Strip",
+            shortName = "Film Strip",
+            category = PrintFrameCategory.POSTER,
+            description = "Authentic 35mm perforated celluloid strip with RetroGrade Film Series edge markings.",
+            defaultBorderColorArgb = 0xFF141211.toInt(),
+            defaultStrokeColorArgb = 0xFF2E2925.toInt(),
+            defaultInkColorArgb = 0xFFE6A95C.toInt(),
+            sideBorderScale = 1.56f,
+            topBorderScale = 1.44f,
+            bottomBorderScale = 1.18f,
+            defaultCornerRadiusFraction = 0.0f,
+            defaultTextureIntensity = 0.22f,
+            textureStyle = FrameTextureStyle.FILM_NEGATIVE,
+            decorationStyle = FrameDecorationStyle.POSTER_FILM_STRIP,
+            supportsMemoryArea = false,
+            defaultShowMemoryArea = false,
+            legacyFrameStyle = PolaroidFrameStyle.DARKROOM_BLACK,
+            hasBuiltInBrandMark = true
+        ),
+        PrintFrameDefinition(
+            id = POSTER_POLAROID_STACK_ID,
+            name = "Polaroid Stack",
+            shortName = "Stack",
+            category = PrintFrameCategory.POSTER,
+            description = "Layered vintage Polaroid stack with angled backing prints, soft shadows & Memories script.",
+            defaultBorderColorArgb = 0xFFEDE4D4.toInt(),
+            defaultStrokeColorArgb = 0xFFD4C6B0.toInt(),
+            defaultInkColorArgb = 0xFF332B23.toInt(),
+            sideBorderScale = 1.44f,
+            topBorderScale = 1.42f,
+            bottomBorderScale = 1.46f,
+            defaultCornerRadiusFraction = 0.006f,
+            defaultTextureIntensity = 0.28f,
+            textureStyle = FrameTextureStyle.VINTAGE_PAPER,
+            decorationStyle = FrameDecorationStyle.POSTER_POLAROID_STACK,
+            supportsMemoryArea = false,
+            defaultShowMemoryArea = false,
+            legacyFrameStyle = PolaroidFrameStyle.VINTAGE_CREAM
+        ),
+        PrintFrameDefinition(
+            id = POSTER_POSTCARD_ID,
+            name = "Postcard",
+            shortName = "Postcard",
+            category = PrintFrameCategory.POSTER,
+            description = "Vintage airmail travel postcard with editable destination & customizable postage stamp.",
+            defaultBorderColorArgb = 0xFFF6EEDB.toInt(),
+            defaultStrokeColorArgb = 0xFFD5C4A6.toInt(),
+            defaultInkColorArgb = 0xFF3A2F24.toInt(),
+            sideBorderScale = 1.10f,
+            topBorderScale = 1.24f,
+            bottomBorderScale = 1.56f,
+            defaultCornerRadiusFraction = 0.008f,
+            defaultTextureIntensity = 0.36f,
+            textureStyle = FrameTextureStyle.OLD_POSTCARD,
+            decorationStyle = FrameDecorationStyle.POSTER_POSTCARD,
+            supportsMemoryArea = false,
+            defaultShowMemoryArea = false,
+            legacyFrameStyle = PolaroidFrameStyle.VINTAGE_CREAM,
+            editableTextSlots = listOf(
+                FrameEditableTextSlot(
+                    id = POSTCARD_GREETING_PLACE_KEY,
+                    label = "Postcard Destination",
+                    defaultText = "Italy",
+                    placeholder = "Italy",
+                    prefix = "Greetings from ",
+                    maxLength = 28,
+                    uppercaseByDefault = false
+                ),
+                FrameEditableTextSlot(
+                    id = POSTCARD_STAMP_COUNTRY_KEY,
+                    label = "Postal Stamp Text",
+                    defaultText = "ITALY",
+                    placeholder = "ITALY",
+                    prefix = "",
+                    maxLength = 18,
+                    uppercaseByDefault = true
+                )
+            )
+        ),
+        PrintFrameDefinition(
+            id = POSTER_ART_PRINT_ID,
+            name = "Art Print",
+            shortName = "Art Print",
+            category = PrintFrameCategory.POSTER,
+            description = "Fine-art archival matted gallery poster with editable editorial serif headline.",
+            defaultBorderColorArgb = 0xFFF7F2E7.toInt(),
+            defaultStrokeColorArgb = 0xFFDED4C2.toInt(),
+            defaultInkColorArgb = 0xFF221E1A.toInt(),
+            sideBorderScale = 1.46f,
+            topBorderScale = 1.42f,
+            bottomBorderScale = 1.66f,
+            defaultCornerRadiusFraction = 0.0f,
+            defaultTextureIntensity = 0.24f,
+            textureStyle = FrameTextureStyle.ARCHIVAL_COTTON,
+            decorationStyle = FrameDecorationStyle.POSTER_ART_PRINT,
+            supportsMemoryArea = false,
+            defaultShowMemoryArea = false,
+            legacyFrameStyle = PolaroidFrameStyle.CLASSIC_WHITE,
+            editableTextSlots = listOf(
+                FrameEditableTextSlot(
+                    id = ART_PRINT_TITLE_KEY,
+                    label = "Art Print Title",
+                    defaultText = "ITALIAN SUMMER",
+                    placeholder = "ITALIAN SUMMER",
+                    prefix = "",
+                    maxLength = 34,
+                    uppercaseByDefault = false
+                )
+            ),
+            hasBuiltInBrandMark = true
+        ),
+        PrintFrameDefinition(
+            id = POSTER_FILM_POSTER_ID,
+            name = "Film Poster",
+            shortName = "Film Poster",
+            category = PrintFrameCategory.POSTER,
+            description = "Classic indie cinema poster with RetroGrade Film Series billing block & paper patina.",
+            defaultBorderColorArgb = 0xFFF4ECDC.toInt(),
+            defaultStrokeColorArgb = 0xFFD5C7AE.toInt(),
+            defaultInkColorArgb = 0xFF1C1917.toInt(),
+            sideBorderScale = 1.08f,
+            topBorderScale = 1.54f,
+            bottomBorderScale = 1.62f,
+            defaultCornerRadiusFraction = 0.0f,
+            defaultTextureIntensity = 0.30f,
+            textureStyle = FrameTextureStyle.VINTAGE_PAPER,
+            decorationStyle = FrameDecorationStyle.POSTER_FILM_POSTER,
+            supportsMemoryArea = false,
+            defaultShowMemoryArea = false,
+            legacyFrameStyle = PolaroidFrameStyle.VINTAGE_CREAM,
+            hasBuiltInBrandMark = true
+        ),
+        PrintFrameDefinition(
+            id = POSTER_SCRAPBOOK_ID,
+            name = "Scrapbook",
+            shortName = "Scrapbook",
+            category = PrintFrameCategory.POSTER,
+            description = "Tactile Travel Diary journal page with translucent corner masking tape & aged paper.",
+            defaultBorderColorArgb = 0xFFEDE0C8.toInt(),
+            defaultStrokeColorArgb = 0xFFD0BE9D.toInt(),
+            defaultInkColorArgb = 0xFF3E3124.toInt(),
+            sideBorderScale = 1.32f,
+            topBorderScale = 1.44f,
+            bottomBorderScale = 1.44f,
+            defaultCornerRadiusFraction = 0.006f,
+            defaultTextureIntensity = 0.44f,
+            textureStyle = FrameTextureStyle.KRAFT_SCRAPBOOK,
+            decorationStyle = FrameDecorationStyle.POSTER_SCRAPBOOK,
+            supportsMemoryArea = false,
+            defaultShowMemoryArea = false,
+            legacyFrameStyle = PolaroidFrameStyle.VINTAGE_CREAM
+        ),
+        PrintFrameDefinition(
+            id = POSTER_VINTAGE_CINEMA_ID,
+            name = "Vintage Cinema",
+            shortName = "Cinema",
+            category = PrintFrameCategory.POSTER,
+            description = "Mid-century darkroom marquee poster accented with antique gold art-deco rules.",
+            defaultBorderColorArgb = 0xFF171412.toInt(),
+            defaultStrokeColorArgb = 0xFF3A3126.toInt(),
+            defaultInkColorArgb = 0xFFDAB46B.toInt(),
+            sideBorderScale = 1.14f,
+            topBorderScale = 1.56f,
+            bottomBorderScale = 1.48f,
+            defaultCornerRadiusFraction = 0.0f,
+            defaultTextureIntensity = 0.24f,
+            textureStyle = FrameTextureStyle.MATTE_DARKROOM,
+            decorationStyle = FrameDecorationStyle.POSTER_VINTAGE_CINEMA,
+            supportsMemoryArea = false,
+            defaultShowMemoryArea = false,
+            legacyFrameStyle = PolaroidFrameStyle.DARKROOM_BLACK,
+            hasBuiltInBrandMark = true
+        )
+    )
+
     val builtInFrames: List<PrintFrameDefinition> =
-        listOf(originalWhite) + vintageHeritageFrames + modernMinimalistFrames
+        listOf(originalWhite) + vintageHeritageFrames + modernMinimalistFrames + posterFrames
 
     val allFrames: List<PrintFrameDefinition>
         get() = builtInFrames + customFrames

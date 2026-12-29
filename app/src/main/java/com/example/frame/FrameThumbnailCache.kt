@@ -9,14 +9,14 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
 /**
- * Memory-bounded lazy LRU cache generating crisp, lightweight preview thumbnails of all 12
- * print frames using the user's captured photograph and the shared [PrintFrameRenderer].
+ * Memory-bounded lazy LRU cache generating crisp, lightweight preview thumbnails of all 20
+ * print & poster frames using the user's captured photograph and the shared [PrintFrameRenderer].
  */
 class FrameThumbnailCache(
     private val frameRenderer: PrintFrameRenderer
 ) {
-    // Bounded to ~2 MB (each ~108px framed thumbnail is ~45-60 KB -> holds all 12 frames comfortably)
-    private val cache = object : LruCache<String, Bitmap>(2048) {
+    // Bounded to ~3 MB (each ~108px framed thumbnail is ~45-60 KB -> holds all 20 frames comfortably)
+    private val cache = object : LruCache<String, Bitmap>(3072) {
         override fun sizeOf(key: String, value: Bitmap): Int = (value.byteCount / 1024).coerceAtLeast(1)
     }
 
@@ -50,6 +50,7 @@ class FrameThumbnailCache(
                     format = if (effectiveFormat == PhotoFormat.VERTICAL_STRIP) PhotoFormat.SQUARE_INSTANT else effectiveFormat,
                     frameStyle = definition.legacyFrameStyle,
                     frameCustomization = FrameCustomizationState(frameId = definition.id),
+                    signatureWatermark = SignatureWatermarkConfig.DISABLED,
                     caption = "",
                     showDateStamp = false
                 )

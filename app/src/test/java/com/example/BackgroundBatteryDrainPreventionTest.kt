@@ -142,19 +142,20 @@ class BackgroundBatteryDrainPreventionTest {
             forbiddenLibraryServices.isEmpty()
         )
 
-        // Zero broadcast receivers (no BOOT_COMPLETED, connectivity, or alarm receivers)
+        // Only the internal non-exported PackageInstaller callback receiver is permitted (zero boot/connectivity/alarm receivers)
         val appReceivers = pkgInfo.receivers.orEmpty()
             .filter { it.name.startsWith("com.example") }
         assertTrue(
-            "RetroGrade must declare zero app BroadcastReceivers",
-            appReceivers.isEmpty()
+            "Only non-exported UpdateInstallResultReceiver is allowed (found: ${appReceivers.map { "${it.name}(exported=${it.exported})" }})",
+            appReceivers.all {
+                it.name == "com.example.update.UpdateInstallResultReceiver" && !it.exported
+            }
         )
 
         val requested = pkgInfo.requestedPermissions?.toSet().orEmpty()
+        // INTERNET, ACCESS_NETWORK_STATE, and REQUEST_INSTALL_PACKAGES are strictly for on-demand GitHub Releases updates.
         val forbiddenPermissions = setOf(
             Manifest.permission.WAKE_LOCK,
-            Manifest.permission.INTERNET,
-            Manifest.permission.ACCESS_NETWORK_STATE,
             Manifest.permission.RECEIVE_BOOT_COMPLETED,
             Manifest.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS,
             Manifest.permission.FOREGROUND_SERVICE,

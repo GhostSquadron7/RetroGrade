@@ -97,7 +97,7 @@ class SnaporaApplication : Application(), ImageLoaderFactory {
 
     private fun scheduleForegroundCleanupIfNeeded() {
         if (hasCompletedStartupCleanup.get() || maintenanceJob?.isActive == true) return
-        // Run deferred orphan temp-file cleanup ONLY while in the foreground (never in Doze/background).
+        // Run deferred orphan temp-file cleanup & optional foreground-only update check ONLY while in the foreground.
         maintenanceJob = maintenanceScope.launch {
             delay(8_000L)
             if (!isForeground.get()) return@launch
@@ -109,6 +109,11 @@ class SnaporaApplication : Application(), ImageLoaderFactory {
                     .toSet()
                 appContainer.photoRepository.cleanupOrphanTempFiles(protectedPaths = protectedPaths)
                 hasCompletedStartupCleanup.set(true)
+            }
+            if (!isForeground.get()) return@launch
+            runCatching {
+                appContainer.appUpdateManager.hydrateIfNeeded()
+                appContainer.appUpdateManager.triggerForegroundAutoCheckIfDue()
             }
         }
     }

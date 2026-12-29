@@ -22,6 +22,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -119,7 +120,9 @@ fun FramesToolPanel(
     onToggleMemoryArea: () -> Unit,
     onCaptionChange: (String) -> Unit,
     onToggleDateStamp: () -> Unit,
-    onResetToOriginalWhite: () -> Unit
+    onResetToOriginalWhite: () -> Unit,
+    onUpdateFrameEditableText: (slotId: String, value: String) -> Unit = { _, _ -> },
+    onResetFrameEditableText: () -> Unit = {}
 ) {
     var showCustomizeControls by remember { mutableStateOf(false) }
     var showCustomColorDialog by remember { mutableStateOf(false) }
@@ -132,6 +135,10 @@ fun FramesToolPanel(
     val framesInCategory = remember(activeCategory) {
         PrintFrameRegistry.framesForCategory(activeCategory)
     }
+    val categoryListState = rememberLazyListState()
+    LaunchedEffect(activeCategory) {
+        categoryListState.animateScrollToItem(activeCategory.ordinal)
+    }
 
     Column(
         modifier = Modifier
@@ -140,7 +147,7 @@ fun FramesToolPanel(
             .padding(vertical = 8.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp)
     ) {
-        // Header strip: Category Pills (Original / Vintage / Modern) + Customize Toggle + Reset
+        // Header strip: Category Pills (Original / Vintage / Modern / Poster) + Customize Toggle + Reset
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -149,6 +156,7 @@ fun FramesToolPanel(
             horizontalArrangement = Arrangement.SpaceBetween
         ) {
             LazyRow(
+                state = categoryListState,
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
                 modifier = Modifier.weight(1f)
             ) {
@@ -273,6 +281,17 @@ fun FramesToolPanel(
                 modifier = Modifier.padding(horizontal = 16.dp)
             )
 
+            // Conditional editable text controls — shown ONLY for poster frames with editable slots
+            // (Postcard destination/stamp & Art Print headline). All other frames remain strictly fixed.
+            if (hasBorder && activeDef.hasEditableText) {
+                PosterEditableTextCard(
+                    definition = activeDef,
+                    frameCustomization = frameCust,
+                    onUpdateText = onUpdateFrameEditableText,
+                    onResetText = onResetFrameEditableText
+                )
+            }
+
             // Print Format selector (preserves Classic, Mini, Square, Strip, Standard)
             LazyRow(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -371,6 +390,16 @@ fun FramesToolPanel(
                     )
                 }
             } else {
+                // Editable text controls also accessible inside Customize view for Postcard & Art Print
+                if (activeDef.hasEditableText) {
+                    PosterEditableTextCard(
+                        definition = activeDef,
+                        frameCustomization = frameCust,
+                        onUpdateText = onUpdateFrameEditableText,
+                        onResetText = onResetFrameEditableText
+                    )
+                }
+
                 // 1. Border Colour Swatches + Custom RGB Picker
                 Text(
                     text = stringResource(R.string.editor_frame_border_color),
@@ -598,6 +627,125 @@ fun FramesToolPanel(
     }
 }
 
+@Composable
+private fun PosterEditableTextCard(
+    definition: PrintFrameDefinition,
+    frameCustomization: FrameCustomizationState,
+    onUpdateText: (slotId: String, value: String) -> Unit,
+    onResetText: () -> Unit
+) {
+    val hintText = when (definition.id) {
+        PrintFrameRegistry.POSTER_POSTCARD_ID -> stringResource(R.string.editor_poster_postcard_hint)
+        PrintFrameRegistry.POSTER_ART_PRINT_ID -> stringResource(R.string.editor_poster_art_print_hint)
+        else -> ""
+    }
+    val hasChanges = frameCustomization.hasCustomTextChanges(definition)
+
+    Surface(
+        shape = RoundedCornerShape(16.dp),
+        color = MaterialTheme.colorScheme.surfaceContainerLowest,
+        border = BorderStroke(
+            width = 1.dp,
+            color = TerracottaCoral.copy(alpha = 0.35f)
+        ),
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 16.dp)
+            .testTag("editor_poster_editable_text_panel")
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 12.dp, vertical = 10.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.EditNote,
+                        contentDescription = null,
+                        tint = TerracottaCoral,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Column {
+                        Text(
+                            text = stringResource(R.string.editor_poster_editable_text_header),
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = FontWeight.SemiBold,
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                        if (hintText.isNotEmpty()) {
+                            Text(
+                                text = hintText,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+                }
+
+                if (hasChanges) {
+                    TextButton(
+                        onClick = onResetText,
+                        contentPadding = PaddingValues(horizontal = 8.dp),
+                        modifier = Modifier
+                            .heightIn(min = 48.dp)
+                            .testTag("editor_poster_reset_text_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.RestartAlt,
+                            contentDescription = null,
+                            tint = TerracottaCoral,
+                            modifier = Modifier.size(15.dp)
+                        )
+                        Spacer(modifier = Modifier.width(3.dp))
+                        Text(
+                            text = stringResource(R.string.editor_poster_reset_text),
+                            style = MaterialTheme.typography.labelMedium,
+                            color = TerracottaCoral
+                        )
+                    }
+                }
+            }
+
+            definition.editableTextSlots.forEach { slot ->
+                val currentValue = frameCustomization.resolvedEditableText(slot)
+                OutlinedTextField(
+                    value = currentValue,
+                    onValueChange = { onUpdateText(slot.id, it) },
+                    singleLine = true,
+                    label = { Text(slot.label) },
+                    placeholder = { Text(slot.placeholder) },
+                    prefix = if (slot.prefix.isNotEmpty()) {
+                        {
+                            Text(
+                                text = slot.prefix,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    } else {
+                        null
+                    },
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("editor_poster_text_input_${slot.id}")
+                )
+            }
+        }
+    }
+}
+
 /**
  * Optional RetroGrade Signature watermark panel.
  * Displays the authentic RetroGrade brand identity (4-bar colour stripe + Playfair Display Bold wordmark),
@@ -617,6 +765,9 @@ fun SignatureToolPanel(
     val sig = editState.signatureWatermark
     val isStandardBorderless = editState.format == PhotoFormat.STANDARD_PHOTO &&
         !editState.frameCustomization.addFrameToStandard
+    val activeFrameDef = editState.frameCustomization.resolvedDefinition()
+    val isSuppressedByBrandedPoster = !isStandardBorderless && activeFrameDef.hasBuiltInBrandMark
+    val signatureControlsEnabled = sig.enabled && !isSuppressedByBrandedPoster
 
     Column(
         modifier = Modifier
@@ -649,7 +800,9 @@ fun SignatureToolPanel(
                     )
                     Spacer(modifier = Modifier.height(2.dp))
                     Text(
-                        text = if (sig.enabled) {
+                        text = if (isSuppressedByBrandedPoster) {
+                            stringResource(R.string.editor_signature_poster_branded_note)
+                        } else if (sig.enabled) {
                             if (editState.format.isStrip) {
                                 stringResource(R.string.editor_signature_strip_active_note)
                             } else if (isStandardBorderless) {
@@ -709,10 +862,10 @@ fun SignatureToolPanel(
             }
         }
 
-        // Position + Size controls (enabled when signature is active)
+        // Position + Size controls (enabled when signature is active and not superseded by poster branding)
         Column(
             verticalArrangement = Arrangement.spacedBy(8.dp),
-            modifier = Modifier.alpha(if (sig.enabled) 1f else 0.48f)
+            modifier = Modifier.alpha(if (signatureControlsEnabled) 1f else 0.48f)
         ) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -728,7 +881,7 @@ fun SignatureToolPanel(
                     SignaturePosition.entries.forEach { pos ->
                         FilterChip(
                             selected = sig.position == pos,
-                            enabled = sig.enabled,
+                            enabled = signatureControlsEnabled,
                             onClick = { onSetPosition(pos) },
                             label = { Text(pos.shortLabel) },
                             colors = FilterChipDefaults.filterChipColors(
@@ -755,7 +908,7 @@ fun SignatureToolPanel(
                     SignatureSize.entries.forEach { sz ->
                         FilterChip(
                             selected = sig.size == sz,
-                            enabled = sig.enabled,
+                            enabled = signatureControlsEnabled,
                             onClick = { onSetSize(sz) },
                             label = { Text(sz.displayName) },
                             colors = FilterChipDefaults.filterChipColors(
@@ -785,12 +938,12 @@ fun SignatureToolPanel(
                         fontFamily = JetBrainsMonoFamily,
                         fontSize = 11.sp,
                         fontWeight = FontWeight.SemiBold,
-                        color = if (sig.enabled) TerracottaCoral else MaterialTheme.colorScheme.onSurfaceVariant
+                        color = if (signatureControlsEnabled) TerracottaCoral else MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
                 Slider(
                     value = sig.clampedOpacity,
-                    enabled = sig.enabled,
+                    enabled = signatureControlsEnabled,
                     onValueChange = onUpdateOpacityLive,
                     onValueChangeFinished = onFinishOpacityDrag,
                     valueRange = SignatureWatermarkConfig.MIN_OPACITY..SignatureWatermarkConfig.MAX_OPACITY,

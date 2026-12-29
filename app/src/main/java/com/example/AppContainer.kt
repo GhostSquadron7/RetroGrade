@@ -3,6 +3,7 @@ package com.example
 import android.content.Context
 import com.example.audio.SoundAndHapticsEngine
 import com.example.camera.CameraHardwareStateStore
+import com.example.camera.VolumeButtonShutterController
 import com.example.data.local.PhotoRepository
 import com.example.data.local.SettingsRepository
 import com.example.data.local.SnaporaDatabase
@@ -10,6 +11,7 @@ import com.example.frame.FrameThumbnailCache
 import com.example.imaging.PolaroidImageProcessor
 import com.example.imaging.PresetThumbnailCache
 import com.example.performance.PerformanceManager
+import com.example.update.AppUpdateManager
 
 /**
  * Manual dependency injection container keeping all data and engines strictly on-device
@@ -21,6 +23,7 @@ class AppContainer(context: Context) {
     val performanceManager: PerformanceManager by lazy { PerformanceManager(appContext) }
     val settingsRepository: SettingsRepository by lazy { SettingsRepository(appContext) }
     val cameraHardwareStateStore: CameraHardwareStateStore by lazy { CameraHardwareStateStore() }
+    val volumeButtonController: VolumeButtonShutterController = VolumeButtonShutterController()
     private val soundAndHapticsDelegate = lazy { SoundAndHapticsEngine(appContext) }
     val soundAndHaptics: SoundAndHapticsEngine by soundAndHapticsDelegate
 
@@ -43,6 +46,14 @@ class AppContainer(context: Context) {
             processor = imageProcessor
         )
     }
+
+    private val appUpdateManagerDelegate = lazy {
+        AppUpdateManager(
+            context = appContext,
+            settingsRepository = settingsRepository
+        )
+    }
+    val appUpdateManager: AppUpdateManager by appUpdateManagerDelegate
 
     /**
      * Releases disposable in-memory caches when Android signals memory pressure,
@@ -68,6 +79,7 @@ class AppContainer(context: Context) {
      * whenever RetroGrade enters the background, without disturbing in-flight photo saves.
      */
     fun suspendBackgroundResources() {
+        volumeButtonController.resetPressedState()
         if (soundAndHapticsDelegate.isInitialized()) {
             soundAndHaptics.suspendForBackground()
         }

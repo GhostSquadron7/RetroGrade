@@ -189,8 +189,16 @@ fun OpticalLensSelectorBar(
             activeLens != null &&
             activeLens.isVariableOpticalZoom
         ) {
+            val maxAllowedFocal = if (activeLens.opticalMagnification > 0.1f) {
+                activeLens.primaryFocalLengthMm *
+                    (HybridZoomEngine.MAX_OVERALL_ZOOM / activeLens.opticalMagnification)
+            } else {
+                activeLens.maxOpticalFocalLengthMm
+            }
+            val effectiveMaxFocal = minOf(activeLens.maxOpticalFocalLengthMm, maxAllowedFocal)
+                .coerceAtLeast(activeLens.minOpticalFocalLengthMm)
             val currentFocal = (selectedVariableFocalMm ?: activeLens.primaryFocalLengthMm)
-                .coerceIn(activeLens.minOpticalFocalLengthMm, activeLens.maxOpticalFocalLengthMm)
+                .coerceIn(activeLens.minOpticalFocalLengthMm, effectiveMaxFocal)
             val eqScale = (activeLens.equivalentFocalLengthMm ?: (activeLens.primaryFocalLengthMm * 7f)) /
                 activeLens.primaryFocalLengthMm.coerceAtLeast(0.1f)
             val currentEqMm = (currentFocal * eqScale).roundToInt()
@@ -214,7 +222,7 @@ fun OpticalLensSelectorBar(
                 Slider(
                     value = currentFocal,
                     onValueChange = onVariableFocalChanged,
-                    valueRange = activeLens.minOpticalFocalLengthMm..activeLens.maxOpticalFocalLengthMm,
+                    valueRange = activeLens.minOpticalFocalLengthMm..effectiveMaxFocal,
                     enabled = !isSwitchingLens,
                     colors = SliderDefaults.colors(
                         thumbColor = MustardGold,

@@ -162,7 +162,9 @@ object CameraHardwareInspector {
 
         val zoomState = info.zoomState.value
         val minZoom = (zoomState?.minZoomRatio ?: 1f).coerceAtLeast(0.5f)
-        val maxZoom = (zoomState?.maxZoomRatio ?: 1f).coerceAtLeast(minZoom).coerceAtMost(8f)
+        val maxZoom = (zoomState?.maxZoomRatio ?: 1f)
+            .coerceAtLeast(minZoom)
+            .coerceAtMost(HybridZoomEngine.MAX_OVERALL_ZOOM)
         val supportsZoom = (maxZoom - minZoom) > 0.05f
 
         val supportsExposure = info.exposureState.isExposureCompensationSupported
@@ -216,7 +218,7 @@ object CameraHardwareInspector {
                         hasFlashUnit = flashAvailable,
                         supportsZoom = maxDigitalZoom > 1.05f,
                         minZoomRatio = 1f,
-                        maxZoomRatio = maxDigitalZoom.coerceIn(1f, 8f),
+                        maxZoomRatio = maxDigitalZoom.coerceIn(1f, HybridZoomEngine.MAX_OVERALL_ZOOM),
                         supportsExposure = supportsEv,
                         supportsTapToFocus = (maxAf > 0 || maxAe > 0),
                         hardwareLevelLabel = mapHardwareLevel(hwLevel)

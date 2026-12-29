@@ -222,7 +222,12 @@ class HybridZoomEngineTest {
             zoomMode = CameraZoomMode.SMART_HYBRID
         )
         assertTrue("Min zoom should include ultrawide (~0.6x)", range.minZoom < 0.7f)
-        assertTrue("Max zoom should support hybrid telephoto reach (>= 30x)", range.maxZoom >= 30f)
+        assertEquals(
+            "Max zoom on 50x hardware must be capped strictly at RetroGrade's 10x limit",
+            10f,
+            range.maxZoom,
+            0.01f
+        )
         assertTrue(range.supportsContinuousZoom)
 
         // 1x -> Primary wide, pure OPTICAL
@@ -548,6 +553,331 @@ class HybridZoomEngineTest {
             settingsRepository.setDefaultFormat(PhotoFormat.SQUARE_INSTANT)
             settingsRepository.setStripCaptureMode(StripCaptureMode.SINGLE_SHOT)
             org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
+            db.close()
+        }
+    }
+
+    @Test
+    fun maximum10xZoomLimit_enforcedAcrossEngine_lowerDeviceBounds_telephotoSensorCap_andStops() {
+        val flagshipProfile = buildQuadRearDualFrontProfile()
+
+        // 1. Flagship 50x rear camera -> strictly capped at 10x, stops never exceed 10x
+        val flagshipRange = HybridZoomEngine.computeZoomRange(
+            profile = flagshipProfile,
+            facing = CameraFacingKind.BACK,
+            zoomMode = CameraZoomMode.SMART_HYBRID
+        )
+        assertEquals(10f, flagshipRange.maxZoom, 0.01f)
+        assertTrue(flagshipRange.maxHardwareDigitalZoom <= 10f)
+
+        val flagshipStops = HybridZoomEngine.buildZoomStops(
+            profile = flagshipProfile,
+            facing = CameraFacingKind.BACK,
+            zoomMode = CameraZoomMode.SMART_HYBRID
+        )
+        assertTrue(
+            "No quick-access zoom stop may exceed 10x",
+            flagshipStops.all { it.magnification <= 10.01f }
+        )
+        assertTrue(
+            "10x must not appear as a quick-access stop (replaced by 8x while continuous zoom still reaches 10x)",
+            flagshipStops.none { it.magnification > 8.05f }
+        )
+        assertTrue("6x quick-access stop should be available on 50x flagship", flagshipStops.any { it.magnification in 5.95f..6.05f })
+        assertTrue("8x quick-access stop should be available on 50x flagship", flagshipStops.any { it.magnification in 7.95f..8.05f })
+        assertTrue("Ultrawide stop should be preserved", flagshipStops.any { it.magnification < 0.8f })
+        assertTrue("1x optical stop should be preserved", flagshipStops.any { it.magnification in 0.95f..1.05f })
+        assertTrue("3x optical stop should be preserved", flagshipStops.any { it.magnification in 2.9f..3.1f })
+        assertTrue("Native 5x optical stop should be preserved on devices with a real 5x periscope", flagshipStops.any { it.magnification in 4.9f..5.1f && it.isOpticalNative })
+
+        // 2. Requesting 25x / 50x / 100x clamps to 10x overall AND keeps 5x periscope sensor-relative zoom <= 2.0x
+        val request50x = HybridZoomEngine.selectSensorAndZoom(
+            requestedZoom = 50f,
+            profile = flagshipProfile,
+            facing = CameraFacingKind.BACK,
+            zoomMode = CameraZoomMode.SMART_HYBRID,
+            currentLens = null,
+            currentZoom = 1f
+        )!!
+        assertEquals(10f, request50x.effectiveOverallZoom, 0.05f)
+        assertEquals("5", request50x.selectedLens.physicalCameraId)
+        assertTrue(
+            "5x periscope sensor-relative zoom must be capped at ~2.0x so overall zoom never exceeds 10x",
+            request50x.sensorRelativeZoom <= (10f / request50x.selectedLens.opticalMagnification) + 0.05f
+        )
+
+        // 3. Camera2 buildZoomControlPlan directly enforces 10x overall cap even when passed extreme ratios
+        val periscope5x = flagshipProfile.verifiedLensesForFacing(CameraFacingKind.BACK)
+            .first { it.physicalCameraId == "5" }
+        val activeArray = Rect(0, 0, 4000, 3000)
+
+        val directApi30Plan = HybridZoomEngine.buildZoomControlPlan(
+            lens = periscope5x,
+            requestedOverallZoom = 40f,
+            sensorRelativeZoom = 8f,
+            useLogicalMultiCameraZoom = false,
+            zoomMode = CameraZoomMode.SMART_HYBRID,
+            activeArraySize = activeArray,
+            sdkInt = Build.VERSION_CODES.R
+        ) as ZoomControlPlan.ControlZoomRatio
+        assertTrue(
+            "Direct physical 5x periscope CONTROL_ZOOM_RATIO must not exceed 10x / opticalMag (~2x)",
+            directApi30Plan.ratio * periscope5x.opticalMagnification <= 10.05f
+        )
+
+        val directApi28Plan = HybridZoomEngine.buildZoomControlPlan(
+            lens = periscope5x,
+            requestedOverallZoom = 40f,
+            sensorRelativeZoom = 8f,
+            useLogicalMultiCameraZoom = false,
+            zoomMode = CameraZoomMode.SMART_HYBRID,
+            activeArraySize = activeArray,
+            sdkInt = Build.VERSION_CODES.P
+        ) as ZoomControlPlan.ScalerCropRegion
+        assertTrue(
+            "Pre-R SCALER_CROP_REGION on 5x periscope must not exceed overall 10x",
+            directApi28Plan.effectiveZoom * periscope5x.opticalMagnification <= 10.05f
+        )
+
+        val logicalApi30Plan = HybridZoomEngine.buildZoomControlPlan(
+            lens = periscope5x,
+            requestedOverallZoom = 30f,
+            sensorRelativeZoom = 6f,
+            useLogicalMultiCameraZoom = true,
+            zoomMode = CameraZoomMode.SMART_HYBRID,
+            activeArraySize = activeArray,
+            sdkInt = Build.VERSION_CODES.R
+        ) as ZoomControlPlan.ControlZoomRatio
+        assertTrue("Logical zoom ratio must be <= 10x", logicalApi30Plan.ratio <= 10.01f)
+
+        // 4. Midrange 8x rear camera must stay at 8x (NEVER artificially extended to 10x) & omit 10x stop
+        val midrange8xProfile = UniversalCameraDiscoveryEngine.analyzeSnapshots(
+            snapshots = mapOf(
+                "0" to snapshot("0", CameraFacingKind.BACK, 6.8f, 9.8f, 7.35f, zoomRange = Range(1f, 8f), maxDigitalZoom = 8f),
+                "1" to snapshot("1", CameraFacingKind.FRONT, 3.8f, 5.1f, 3.8f, zoomRange = Range(1f, 15f), maxDigitalZoom = 15f)
+            ),
+            topLevelCameraIds = listOf("0", "1"),
+            manufacturer = "TestOEM",
+            brand = "TestBrand",
+            model = "Midrange 8x",
+            deviceName = "midrange8x",
+            androidVersionRelease = "15",
+            sdkInt = 35,
+            socName = "Snapdragon",
+            chipsetFamily = ChipsetFamily.QUALCOMM_SNAPDRAGON,
+            isEmulator = false
+        )
+        val midrangeRearRange = HybridZoomEngine.computeZoomRange(
+            profile = midrange8xProfile,
+            facing = CameraFacingKind.BACK,
+            zoomMode = CameraZoomMode.SMART_HYBRID
+        )
+        assertEquals("8x hardware must remain capped at 8x, not extended to 10x", 8f, midrangeRearRange.maxZoom, 0.01f)
+        val midrangeRearStops = HybridZoomEngine.buildZoomStops(
+            profile = midrange8xProfile,
+            facing = CameraFacingKind.BACK,
+            zoomMode = CameraZoomMode.SMART_HYBRID
+        )
+        assertTrue("8x phone must not display unsupported 10x stop", midrangeRearStops.none { it.magnification > 8.01f })
+
+        // 5. Front camera advertising 15x must also be capped at 10x
+        val highZoomFrontRange = HybridZoomEngine.computeZoomRange(
+            profile = midrange8xProfile,
+            facing = CameraFacingKind.FRONT,
+            zoomMode = CameraZoomMode.SMART_HYBRID
+        )
+        assertEquals("Front camera must also obey 10x maximum cap", 10f, highZoomFrontRange.maxZoom, 0.01f)
+
+        // 6. Slider & restored-preference clamping helper never exceed 10x
+        assertEquals(10f, HybridZoomEngine.sliderProgressToZoom(1f, 0.5f, 50f), 0.01f)
+        assertEquals(8f, HybridZoomEngine.sliderProgressToZoom(1f, 1f, 8f), 0.01f)
+        assertEquals(10f, HybridZoomEngine.clampOverallZoom(35f, minZoom = 0.5f, maxZoom = 50f), 0.01f)
+        assertEquals(8f, HybridZoomEngine.clampOverallZoom(12f, minZoom = 1f, maxZoom = 8f), 0.01f)
+
+        // 7. Emulator demo lenses contain no stop above 10x
+        assertTrue(
+            "Emulator demo lenses must not include anything above 10x",
+            com.example.camera.EmulatorDemoLensRegistry.demoLenses.none {
+                it.magnificationLabel.removeSuffix("×").toFloatOrNull()?.let { m -> m > 10f } == true
+            }
+        )
+    }
+
+    @Test
+    fun cameraViewModel_pinchAndVolumeButtonZoom_neverExceed10x() = runBlocking {
+        val app = ApplicationProvider.getApplicationContext<Application>()
+        val db = androidx.room.Room.inMemoryDatabaseBuilder(app, com.example.data.local.SnaporaDatabase::class.java)
+            .allowMainThreadQueries()
+            .build()
+        val processor = com.example.imaging.PolaroidImageProcessor(app)
+        val photoRepository = com.example.data.local.PhotoRepository(app, db.photoDao(), processor)
+        val settingsRepository = com.example.data.local.SettingsRepository(app)
+        val soundAndHaptics = com.example.audio.SoundAndHapticsEngine(app).apply {
+            soundEnabled = false
+            hapticsEnabled = false
+        }
+        val vm = CameraViewModel(
+            photoRepository = photoRepository,
+            settingsRepository = settingsRepository,
+            imageProcessor = processor,
+            soundAndHaptics = soundAndHaptics
+        )
+        try {
+            val profile = buildQuadRearDualFrontProfile()
+            vm.onHardwareProfileDiscovered(profile)
+
+            assertEquals(10f, vm.uiState.value.maxZoomRatio, 0.01f)
+
+            // Pinch-to-zoom aggressively past 10x -> clamped smoothly at 10x
+            repeat(20) { vm.scaleZoomBy(1.5f) }
+            assertEquals(10f, vm.uiState.value.zoomRatio, 0.05f)
+            assertTrue(vm.uiState.value.zoomRatio <= 10.01f)
+
+            // Reset to 1x and step with physical Volume Up button 30 times -> stops cleanly at 10x
+            vm.setZoomRatio(1f)
+            repeat(30) { vm.stepZoomByHardwareButton(zoomIn = true) }
+            assertEquals(10f, vm.uiState.value.zoomRatio, 0.05f)
+            assertFalse("Stepping past 10x ceiling must return false without jitter", vm.stepZoomByHardwareButton(zoomIn = true))
+
+            // Stepping down with Volume Down zooms back out cleanly toward ultrawide min
+            repeat(30) { vm.stepZoomByHardwareButton(zoomIn = false) }
+            assertEquals(vm.uiState.value.activeZoomRange.minZoom, vm.uiState.value.zoomRatio, 0.05f)
+
+            // Legacy/fallback updateZoomBounds with 50x also clamps to 10x
+            vm.updateZoomBounds(minZoom = 1f, maxZoom = 50f, currentZoom = 25f)
+            assertEquals(10f, vm.uiState.value.maxZoomRatio, 0.01f)
+            assertEquals(10f, vm.uiState.value.zoomRatio, 0.01f)
+        } finally {
+            db.close()
+        }
+    }
+
+    @Test
+    fun zoomSelectorAdjustment_6xAnd8xQuickStops_applyTrueMagnification_respectDeviceLimits_andRetain10xContinuousCap() = runBlocking {
+        // 1. Standard dual/triple rear camera (0.5x + 1x + 3x optical, 10x max) -> exact 0.5x | 1x | 2x | 3x | 6x | 8x selector
+        val standardTripleProfile = UniversalCameraDiscoveryEngine.analyzeSnapshots(
+            snapshots = mapOf(
+                "0" to snapshot(
+                    id = "0",
+                    facing = CameraFacingKind.BACK,
+                    focalMm = 6.8f,
+                    sensorW = 9.8f,
+                    sensorH = 7.35f,
+                    isLogical = true,
+                    physicalIds = listOf("2", "3", "4"),
+                    zoomRange = Range(0.5f, 10f),
+                    maxDigitalZoom = 10f,
+                    ois = true
+                ),
+                "2" to snapshot("2", CameraFacingKind.BACK, focalMm = 2.2f, sensorW = 6.4f, sensorH = 4.8f, isTopLevel = false, zoomRange = Range(1f, 4f), maxDigitalZoom = 4f),
+                "3" to snapshot("3", CameraFacingKind.BACK, focalMm = 6.8f, sensorW = 9.8f, sensorH = 7.35f, isTopLevel = false, zoomRange = Range(1f, 10f), maxDigitalZoom = 10f, ois = true),
+                "4" to snapshot("4", CameraFacingKind.BACK, focalMm = 11.4f, sensorW = 5.4f, sensorH = 4.05f, isTopLevel = false, zoomRange = Range(1f, 10f), maxDigitalZoom = 10f, ois = true),
+                "1" to snapshot("1", CameraFacingKind.FRONT, focalMm = 3.8f, sensorW = 5.1f, sensorH = 3.8f, zoomRange = Range(1f, 8f), maxDigitalZoom = 8f)
+            ),
+            topLevelCameraIds = listOf("0", "1"),
+            manufacturer = "TestOEM",
+            brand = "TestBrand",
+            model = "Triple 10x",
+            deviceName = "triple10x",
+            androidVersionRelease = "15",
+            sdkInt = 35,
+            socName = "Snapdragon",
+            chipsetFamily = ChipsetFamily.QUALCOMM_SNAPDRAGON,
+            isEmulator = false
+        )
+
+        val rearStops = HybridZoomEngine.buildZoomStops(
+            profile = standardTripleProfile,
+            facing = CameraFacingKind.BACK,
+            zoomMode = CameraZoomMode.SMART_HYBRID
+        )
+        assertEquals(
+            "Updated rear quick-access zoom selector must be 0.5× | 1× | 2× | 3× | 6× | 8×",
+            listOf("0.5×", "1×", "2×", "3×", "6×", "8×"),
+            rearStops.map { it.magnificationLabel }
+        )
+
+        // Optical Only mode must preserve strictly native optical lenses (0.5x | 1x | 3x)
+        val opticalOnlyStops = HybridZoomEngine.buildZoomStops(
+            profile = standardTripleProfile,
+            facing = CameraFacingKind.BACK,
+            zoomMode = CameraZoomMode.OPTICAL_ONLY
+        )
+        assertEquals(listOf("0.5×", "1×", "3×"), opticalOnlyStops.map { it.magnificationLabel })
+
+        // Front camera supporting 8x exposes 1x | 2x | 3x | 6x | 8x
+        val front8xStops = HybridZoomEngine.buildZoomStops(
+            profile = standardTripleProfile,
+            facing = CameraFacingKind.FRONT,
+            zoomMode = CameraZoomMode.SMART_HYBRID
+        )
+        assertEquals(listOf("1×", "2×", "3×", "6×", "8×"), front8xStops.map { it.magnificationLabel })
+
+        // 2. Conditional visibility: 6x-max camera shows 6x but hides 8x; 4x-max camera hides both 6x and 8x
+        val max6xProfile = UniversalCameraDiscoveryEngine.analyzeSnapshots(
+            snapshots = mapOf(
+                "0" to snapshot("0", CameraFacingKind.BACK, 6.8f, 9.8f, 7.35f, zoomRange = Range(1f, 6f), maxDigitalZoom = 6f),
+                "1" to snapshot("1", CameraFacingKind.FRONT, 3.8f, 5.1f, 3.8f, zoomRange = Range(1f, 4f), maxDigitalZoom = 4f)
+            ),
+            topLevelCameraIds = listOf("0", "1"),
+            manufacturer = "TestOEM",
+            brand = "TestBrand",
+            model = "Mid6x",
+            deviceName = "mid6x",
+            androidVersionRelease = "15",
+            sdkInt = 35,
+            socName = "Snapdragon",
+            chipsetFamily = ChipsetFamily.QUALCOMM_SNAPDRAGON,
+            isEmulator = false
+        )
+        assertEquals(
+            listOf("1×", "2×", "3×", "6×"),
+            HybridZoomEngine.buildZoomStops(max6xProfile, CameraFacingKind.BACK, CameraZoomMode.SMART_HYBRID).map { it.magnificationLabel }
+        )
+        assertEquals(
+            listOf("1×", "2×", "3×"),
+            HybridZoomEngine.buildZoomStops(max6xProfile, CameraFacingKind.FRONT, CameraZoomMode.SMART_HYBRID).map { it.magnificationLabel }
+        )
+
+        // 3. Tapping 6x and 8x in CameraViewModel applies TRUE 6.0x and 8.0x magnification without unnecessary lens switching,
+        //    while continuous pinch-to-zoom still reaches 10.0x!
+        val app = ApplicationProvider.getApplicationContext<Application>()
+        val db = androidx.room.Room.inMemoryDatabaseBuilder(app, com.example.data.local.SnaporaDatabase::class.java)
+            .allowMainThreadQueries()
+            .build()
+        val processor = com.example.imaging.PolaroidImageProcessor(app)
+        val photoRepository = com.example.data.local.PhotoRepository(app, db.photoDao(), processor)
+        val settingsRepository = com.example.data.local.SettingsRepository(app)
+        val soundAndHaptics = com.example.audio.SoundAndHapticsEngine(app).apply {
+            soundEnabled = false
+            hapticsEnabled = false
+        }
+        val vm = CameraViewModel(
+            photoRepository = photoRepository,
+            settingsRepository = settingsRepository,
+            imageProcessor = processor,
+            soundAndHaptics = soundAndHaptics
+        )
+        try {
+            vm.onHardwareProfileDiscovered(standardTripleProfile)
+            val stops = vm.uiState.value.zoomStops
+            val stop6x = stops.first { it.magnificationLabel == "6×" }
+            val stop8x = stops.first { it.magnificationLabel == "8×" }
+
+            vm.selectZoomStop(stop6x)
+            assertEquals("6× button must apply true 6.0× magnification", 6.0f, vm.uiState.value.zoomRatio, 0.05f)
+            assertEquals("6× should prioritize 3× telephoto sensor for maximum detail", "4", vm.uiState.value.activePhysicalLens?.physicalCameraId)
+            assertEquals(ActiveZoomKind.HYBRID, vm.uiState.value.activeZoomKind)
+
+            vm.selectZoomStop(stop8x)
+            assertEquals("8× button must apply true 8.0× magnification", 8.0f, vm.uiState.value.zoomRatio, 0.05f)
+            assertEquals("Transitioning 6× -> 8× must stay on 3× telephoto without unnecessary sensor switching", "4", vm.uiState.value.activePhysicalLens?.physicalCameraId)
+            assertEquals(ActiveZoomKind.HYBRID, vm.uiState.value.activeZoomKind)
+
+            // Continuous pinch-to-zoom still reaches 10× maximum
+            repeat(10) { vm.scaleZoomBy(1.4f) }
+            assertEquals("Continuous pinch-to-zoom must still reach 10× ceiling", 10.0f, vm.uiState.value.zoomRatio, 0.05f)
+        } finally {
             db.close()
         }
     }

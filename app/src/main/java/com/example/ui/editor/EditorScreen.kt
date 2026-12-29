@@ -369,7 +369,11 @@ fun EditorScreen(
                             onToggleMemoryArea = { viewModel.toggleMemoryArea() },
                             onCaptionChange = { viewModel.updateCaption(it) },
                             onToggleDateStamp = { viewModel.toggleDateStamp() },
-                            onResetToOriginalWhite = { viewModel.resetFrameToOriginalWhite() }
+                            onResetToOriginalWhite = { viewModel.resetFrameToOriginalWhite() },
+                            onUpdateFrameEditableText = { slotId, value ->
+                                viewModel.updateFrameEditableText(slotId, value)
+                            },
+                            onResetFrameEditableText = { viewModel.resetFrameEditableText() }
                         )
                         EditorTab.SIGNATURE -> SignatureToolPanel(
                             editState = uiState.editState,

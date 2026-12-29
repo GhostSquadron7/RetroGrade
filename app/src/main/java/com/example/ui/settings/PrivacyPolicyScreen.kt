@@ -74,7 +74,7 @@ fun PrivacyPolicyScreen(
         ) {
             PrivacySectionCard(
                 heading = "1. Everything Stays on Your Device",
-                body = "RetroGrade is designed as a 100% offline instant photography camera. Every photograph you capture, develop, edit, caption, or save is processed exclusively on your Android device. RetroGrade does not request internet access and never uploads your photos to any server or cloud."
+                body = "RetroGrade is designed as an offline-first instant photography camera. Every photograph you capture, develop, edit, caption, or save is processed exclusively on your Android device. RetroGrade never uploads your photos to any server or cloud; internet access is used strictly on demand when you tap Check for Updates in Settings."
             )
             PrivacySectionCard(
                 heading = "2. Zero Accounts, Tracking, or Ads",
@@ -82,7 +82,7 @@ fun PrivacyPolicyScreen(
             )
             PrivacySectionCard(
                 heading = "3. Minimal Permissions Used",
-                body = "• Camera: Requested only when you capture photos through the viewfinder.\n• Vibration: Used for optional tactile shutter, ejection, and shake-to-develop feedback.\n• Android Photo Picker & MediaStore: Used without broad storage permissions so you can safely import photos or export finished prints to Pictures/RetroGrade."
+                body = "• Camera: Requested only when you capture photos through the viewfinder.\n• Vibration: Used for optional tactile shutter, ejection, and shake-to-develop feedback.\n• Android Photo Picker & MediaStore: Used without broad storage permissions so you can safely import photos or export finished prints to Pictures/RetroGrade.\n• On-Demand Network & Package Install: Used exclusively when you choose to check for and install verified GitHub releases."
             )
             PrivacySectionCard(
                 heading = "4. Full Control Over Your Photos",

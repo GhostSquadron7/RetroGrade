@@ -43,6 +43,7 @@ object CameraDiagnosticsReportBuilder {
             appendLine("SoC / Chipset: ${profile.socName} [${profile.chipsetFamily.displayName}]")
             appendLine("Camera2 Hardware Level: ${profile.highestHardwareLevelLabel}")
             appendLine("Active Zoom Mode Setting: ${zoomMode.displayName}")
+            appendLine("Effective Maximum Overall Zoom Limit: ${HybridZoomEngine.formatLiveMagnification(HybridZoomEngine.MAX_OVERALL_ZOOM)} (device-bounded)")
             appendLine("Accessible Top-Level Camera IDs: ${profile.accessibleCameraIds.joinToString(", ").ifEmpty { "None" }}")
             appendLine("Detected Logical Camera IDs: ${profile.logicalCameraIds.joinToString(", ").ifEmpty { "None" }}")
             appendLine("Detected Physical Camera IDs: ${profile.detectedPhysicalCameraIds.joinToString(", ").ifEmpty { "None" }}")

@@ -42,10 +42,10 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
-import kotlinx.coroutines.flow.firstOrNull
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import java.util.Locale
 
 enum class EditorTab(val label: String) {
     FILTERS("Presets"),
@@ -166,27 +166,11 @@ class EditorViewModel(
                 fallbackCaption = entity.caption
             )
 
-            // Apply remembered signature preference only when photo has no explicit saved watermark state,
-            // and never auto-enable on borderless Standard photos.
-            val hasExplicitSignature = entity.editStateJson.contains("\"signatureWatermark\"")
-            val initialEdit = if (!hasExplicitSignature) {
-                val savedPref = settingsRepository?.settingsFlow?.firstOrNull()?.signatureWatermarkPreference
-                if (savedPref != null) {
-                    val isStandardBorderless = parsedEdit.format == PhotoFormat.STANDARD_PHOTO &&
-                        !parsedEdit.frameCustomization.addFrameToStandard
-                    parsedEdit.copy(
-                        signatureWatermark = if (isStandardBorderless) {
-                            savedPref.copy(enabled = false)
-                        } else {
-                            savedPref
-                        }
-                    )
-                } else {
-                    parsedEdit
-                }
-            } else {
-                parsedEdit
-            }
+            // Strictly preserve each photo's own saved signature configuration:
+            // newly captured photos persist SignatureWatermarkConfig.DEFAULT (enabled = true),
+            // manually edited photos preserve their individual enabled/position/size/opacity,
+            // and legacy saved photos without signature metadata remain watermark-free.
+            val initialEdit = parsedEdit
 
             if (initialEdit.isTripleShotStrip) {
                 val panelMaxDim = perf.editorPreviewMaxDim.coerceAtMost(900)
@@ -618,6 +602,60 @@ class EditorViewModel(
         }
     }
 
+    fun updateFrameEditableText(slotId: String, rawValue: String) {
+        val activeDef = _uiState.value.editState.frameCustomization.resolvedDefinition()
+        val slot = activeDef.editableTextSlots.firstOrNull { it.id == slotId } ?: return
+        val sanitized = rawValue
+            .replace("\r", "")
+            .replace("\n", " ")
+            .take(slot.maxLength)
+
+        commitEdit(pushHistory = false, rerenderBitmap = false) { state ->
+            val currentCust = state.frameCustomization
+            val updatedMap = currentCust.customTextValues.toMutableMap()
+
+            // When editing the Postcard destination ("Greetings from {Place}"), smoothly sync
+            // the postage stamp text unless the user has already customized the stamp separately.
+            if (activeDef.id == PrintFrameRegistry.POSTER_POSTCARD_ID &&
+                slotId == PrintFrameRegistry.POSTCARD_GREETING_PLACE_KEY
+            ) {
+                val stampSlot = activeDef.editableTextSlots.firstOrNull {
+                    it.id == PrintFrameRegistry.POSTCARD_STAMP_COUNTRY_KEY
+                }
+                if (stampSlot != null) {
+                    val prevPlace = currentCust.resolvedEditableText(slot).trim()
+                    val prevStamp = currentCust.resolvedEditableText(stampSlot).trim()
+                    if (prevStamp.equals(prevPlace, ignoreCase = true)) {
+                        updatedMap[stampSlot.id] = sanitized
+                            .trim()
+                            .uppercase(Locale.ROOT)
+                            .take(stampSlot.maxLength)
+                    }
+                }
+            }
+
+            updatedMap[slotId] = sanitized
+            state.copy(
+                frameCustomization = currentCust.copy(
+                    customTextValues = updatedMap.toMap()
+                )
+            )
+        }
+    }
+
+    fun resetFrameEditableText() {
+        val activeDef = _uiState.value.editState.frameCustomization.resolvedDefinition()
+        if (!activeDef.hasEditableText) return
+        soundAndHaptics.playButtonTap()
+        val slotIds = activeDef.editableTextSlots.map { it.id }.toSet()
+        commitEdit(pushHistory = true, rerenderBitmap = false) { state ->
+            val cleaned = state.frameCustomization.customTextValues.filterKeys { it !in slotIds }
+            state.copy(
+                frameCustomization = state.frameCustomization.copy(customTextValues = cleaned)
+            )
+        }
+    }
+
     fun resetFrameToOriginalWhite() {
         soundAndHaptics.playButtonTap()
         commitEdit(rerenderBitmap = false) { state ->
@@ -634,32 +672,23 @@ class EditorViewModel(
 
     fun setSignatureEnabled(enabled: Boolean) {
         soundAndHaptics.playButtonTap()
-        var updatedSig = _uiState.value.editState.signatureWatermark.copy(enabled = enabled)
         commitEdit(rerenderBitmap = false) { state ->
-            updatedSig = state.signatureWatermark.copy(enabled = enabled)
-            state.copy(signatureWatermark = updatedSig)
+            state.copy(signatureWatermark = state.signatureWatermark.copy(enabled = enabled))
         }
-        persistSignaturePreference(updatedSig)
     }
 
     fun setSignaturePosition(position: SignaturePosition) {
         soundAndHaptics.playButtonTap()
-        var updatedSig = _uiState.value.editState.signatureWatermark.copy(position = position)
         commitEdit(rerenderBitmap = false) { state ->
-            updatedSig = state.signatureWatermark.copy(position = position)
-            state.copy(signatureWatermark = updatedSig)
+            state.copy(signatureWatermark = state.signatureWatermark.copy(position = position))
         }
-        persistSignaturePreference(updatedSig)
     }
 
     fun setSignatureSize(size: SignatureSize) {
         soundAndHaptics.playButtonTap()
-        var updatedSig = _uiState.value.editState.signatureWatermark.copy(size = size)
         commitEdit(rerenderBitmap = false) { state ->
-            updatedSig = state.signatureWatermark.copy(size = size)
-            state.copy(signatureWatermark = updatedSig)
+            state.copy(signatureWatermark = state.signatureWatermark.copy(size = size))
         }
-        persistSignaturePreference(updatedSig)
     }
 
     fun updateSignatureOpacityLive(opacity: Float) {
@@ -676,23 +705,12 @@ class EditorViewModel(
 
     fun finishSignatureOpacityDrag() {
         finishAdjustmentDrag()
-        persistSignaturePreference(_uiState.value.editState.signatureWatermark)
     }
 
     fun resetSignatureWatermark() {
         soundAndHaptics.playButtonTap()
-        val reset = SignatureWatermarkConfig.DEFAULT
         commitEdit(rerenderBitmap = false) { state ->
-            state.copy(signatureWatermark = reset)
-        }
-        persistSignaturePreference(reset)
-    }
-
-    private fun persistSignaturePreference(config: SignatureWatermarkConfig) {
-        settingsRepository?.let { repo ->
-            viewModelScope.launch {
-                repo.setSignatureWatermarkPreference(config)
-            }
+            state.copy(signatureWatermark = SignatureWatermarkConfig.DEFAULT)
         }
     }
 
@@ -983,7 +1001,7 @@ class EditorViewModel(
                 includeOverlays = false // Overlays are rendered interactively in Compose above the photo
             )
 
-            val geometryKey = "${state.format.name}_${state.cropPreset.name}_${state.rotationDegrees}"
+            val geometryKey = "${state.format.name}_${state.standardAspectRatio.name}_${state.cropPreset.name}_${state.rotationDegrees}"
             val updatedOriginalCompare = if (geometryKey != lastGeometryKey || _uiState.value.originalCompareBitmap == null) {
                 lastGeometryKey = geometryKey
                 imageProcessor.renderEditedPhotoWindow(
@@ -992,6 +1010,7 @@ class EditorViewModel(
                         filter = FilmFilter.ORIGINAL,
                         presetId = FilmPreset.NATURAL_ID,
                         format = state.format,
+                        standardAspectRatio = state.standardAspectRatio,
                         cropPreset = state.cropPreset,
                         rotationDegrees = state.rotationDegrees,
                         showDateStamp = false

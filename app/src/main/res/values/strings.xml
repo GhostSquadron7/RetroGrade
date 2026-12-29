@@ -67,13 +67,13 @@
     <string name="camera_diagnostics_export">Export Diagnostic Report</string>
     <string name="camera_diagnostics_rescan">Rescan camera hardware</string>
     <string name="setting_zoom_mode_title">Zoom Mode</string>
+    <string name="setting_volume_button_action_title">Volume Button Action</string>
     <string name="cd_back">Navigate back</string>
 
     <!-- Dual Strip & Triple Shot Photo Booth -->
     <string name="strip_mode_single_shot">Single Shot</string>
     <string name="strip_mode_triple_shot">Triple Shot</string>
     <string name="strip_retake_last">Retake</string>
-    <string name="strip_restart">Restart</string>
     <string name="strip_cancel">Cancel</string>
     <string name="strip_discard_title">Discard unfinished strip?</string>
     <string name="strip_discard_desc">You have captured %1$d of 3 photos in your Triple Shot strip. Continuing will remove these unfinished shots.</string>
@@ -85,14 +85,12 @@
     <string name="editor_strip_move_down_cd">Move panel down</string>
 
     <!-- Standard Mode Aspect Ratio Selector -->
-    <string name="standard_ratio_selector_label">Aspect Ratio</string>
     <string name="standard_ratio_3_4">3:4</string>
     <string name="standard_ratio_9_16">9:16</string>
     <string name="standard_ratio_2_3">2:3</string>
     <string name="standard_ratio_1_1">1:1</string>
     <string name="standard_ratio_original">Original</string>
     <string name="standard_save_photo">Save Photo</string>
-    <string name="standard_photo_saved_banner">Standard photo saved to Print Box</string>
 
     <!-- Print Frame Customization & Optional RetroGrade Signature -->
     <string name="editor_apply">Apply</string>
@@ -111,19 +109,56 @@
     <string name="editor_standard_border_active_desc">Custom print border applied without cropping</string>
     <string name="editor_standard_borderless_hint">Borderless Standard — tap any frame below to add a print border</string>
     <string name="editor_standard_enable_border_button">Add Frame Border to Standard Photo</string>
-    <string name="editor_signature_off_note">Optional authentic mark — off by default</string>
+    <string name="editor_signature_off_note">Hidden for this print — enabled automatically on new photos</string>
     <string name="editor_signature_active_note">Placed cleanly inside print border with adaptive contrast</string>
     <string name="editor_signature_strip_active_note">Appears once in the bottom border of the 3-photo strip</string>
     <string name="editor_signature_borderless_active_note">Subtle corner mark on borderless photo</string>
+    <string name="editor_signature_poster_branded_note">This poster already features built-in RetroGrade branding (no duplicate watermark)</string>
     <string name="editor_signature_add_border_hint">Prefer inside a print border? Add Frame Border</string>
     <string name="editor_signature_position">Position</string>
     <string name="editor_signature_size">Size</string>
     <string name="editor_signature_opacity">Opacity</string>
     <string name="editor_signature_reset">Reset Signature</string>
+    <string name="editor_poster_editable_text_header">Customize Frame Text</string>
+    <string name="editor_poster_reset_text">Reset Text</string>
+    <string name="editor_poster_postcard_hint">Updates \"Greetings from …\" and the postage stamp live</string>
+    <string name="editor_poster_art_print_hint">Replaces \"ITALIAN SUMMER\" in the archival serif headline</string>
 
     <!-- Settings Developer Credit -->
     <string name="settings_developer_signature_prefix">"Made with "</string>
     <string name="settings_developer_signature_heart">❤️</string>
     <string name="settings_developer_signature_middle">" by "</string>
     <string name="settings_developer_signature_author">Soumyadeep</string>
+
+    <!-- Native GitHub In-App Updates -->
+    <string name="updates_section_header">APP UPDATES</string>
+    <string name="updates_check_title">Check for Updates</string>
+    <string name="updates_installed_version">Installed Version</string>
+    <string name="updates_latest_version">Latest Available</string>
+    <string name="updates_last_checked">Last Checked</string>
+    <string name="updates_release_date">Release Date</string>
+    <string name="updates_apk_size">APK Download Size</string>
+    <string name="updates_whats_new">What\'s New</string>
+    <string name="updates_downloading_label">Downloading update…</string>
+    <string name="updates_cancel_download">Cancel Download</string>
+    <string name="updates_verifying_apk">Verifying APK integrity and signature…</string>
+    <string name="updates_permission_title">Install Permission Needed</string>
+    <string name="updates_permission_rationale">Allow RetroGrade to install app updates from GitHub. Your photos, edits, presets, and settings remain safe.</string>
+    <string name="updates_permission_open_settings">Allow in Settings</string>
+    <string name="updates_install_verified_button">Install Verified Update</string>
+    <string name="updates_launching_installer">Opening Android installer…</string>
+    <string name="updates_download_install_button">Download &amp; Install Update</string>
+    <string name="updates_check_button">Check for Updates</string>
+    <string name="updates_retry_download">Retry Download</string>
+    <string name="updates_checking_button">Checking GitHub…</string>
+    <string name="updates_auto_check_title">Automatically Check for Updates</string>
+    <string name="updates_auto_check_subtitle">Check once every 24 hours while open (never downloads automatically)</string>
+    <string name="updates_view_github_releases">View GitHub Releases</string>
+    <string name="updates_status_idle">Check GitHub for new stable RetroGrade releases</string>
+    <string name="updates_status_checking">Checking GitHub for the latest release…</string>
+    <string name="updates_status_up_to_date">You\'re using the latest version</string>
+    <string name="updates_status_available_fmt">New update available: v%1$s</string>
+    <string name="updates_status_downloading">Downloading verified release APK…</string>
+    <string name="updates_status_permission_needed">Permission required to install GitHub update</string>
+    <string name="updates_status_ready_to_install">Update verified and ready to install</string>
 </resources>

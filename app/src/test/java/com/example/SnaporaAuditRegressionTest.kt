@@ -381,7 +381,7 @@ class SnaporaAuditRegressionTest {
         assertEquals("editor/42", SnaporaRoutes.editorRoute(42L))
         assertEquals("photo_detail/42", SnaporaRoutes.photoDetailRoute(42L))
 
-        // Verify strict offline privacy: no internet, location, contacts, microphone, or broad media permissions
+        // Verify minimal permissions: camera, vibrate, and on-demand GitHub update permissions only
         val packageInfo = context.packageManager.getPackageInfo(
             context.packageName,
             PackageManager.GET_PERMISSIONS
@@ -389,8 +389,9 @@ class SnaporaAuditRegressionTest {
         val requested = packageInfo.requestedPermissions?.toSet().orEmpty()
         assertTrue("CAMERA permission must be declared", Manifest.permission.CAMERA in requested)
         assertTrue("VIBRATE permission must be declared", Manifest.permission.VIBRATE in requested)
-        assertFalse("INTERNET must NOT be declared (100% offline)", Manifest.permission.INTERNET in requested)
-        assertFalse("ACCESS_NETWORK_STATE must NOT be declared", Manifest.permission.ACCESS_NETWORK_STATE in requested)
+        assertTrue("INTERNET permission must be declared for on-demand GitHub updates", Manifest.permission.INTERNET in requested)
+        assertTrue("ACCESS_NETWORK_STATE permission must be declared for offline update check detection", Manifest.permission.ACCESS_NETWORK_STATE in requested)
+        assertTrue("REQUEST_INSTALL_PACKAGES permission must be declared for native APK updates", Manifest.permission.REQUEST_INSTALL_PACKAGES in requested)
         assertFalse("ACCESS_FINE_LOCATION must NOT be declared", Manifest.permission.ACCESS_FINE_LOCATION in requested)
         assertFalse("READ_EXTERNAL_STORAGE must NOT be declared", Manifest.permission.READ_EXTERNAL_STORAGE in requested)
         assertFalse("READ_MEDIA_IMAGES must NOT be declared (use Photo Picker)", Manifest.permission.READ_MEDIA_IMAGES in requested)

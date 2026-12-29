@@ -113,7 +113,7 @@ fun EditorCanvasPreview(
             editState.copy(
                 frameStyle = PolaroidFrameStyle.CLASSIC_WHITE,
                 frameCustomization = FrameCustomizationState.DEFAULT,
-                signatureWatermark = SignatureWatermarkConfig.DEFAULT,
+                signatureWatermark = SignatureWatermarkConfig.DISABLED,
                 caption = ""
             )
         } else {
@@ -238,6 +238,9 @@ fun EditorCanvasPreview(
                     )
 
                     if (effectiveEditState.signatureWatermark.enabled) {
+                        val sampledCornerIsLight = remember(bitmap, effectiveEditState.signatureWatermark.position) {
+                            resolvedRenderer.isCornerRegionLight(bitmap, effectiveEditState.signatureWatermark.position)
+                        }
                         Canvas(
                             modifier = Modifier
                                 .fillMaxSize()
@@ -249,7 +252,8 @@ fun EditorCanvasPreview(
                                     imageWidth = size.width,
                                     imageHeight = size.height,
                                     watermark = effectiveEditState.signatureWatermark,
-                                    hasDateStampInBottomRight = effectiveEditState.showDateStamp
+                                    hasDateStampInBottomRight = effectiveEditState.showDateStamp,
+                                    sampledCornerIsLight = sampledCornerIsLight
                                 )
                             }
                         }
@@ -445,6 +449,44 @@ fun EditorCanvasPreview(
                                 onOverlayDragStart = onOverlayDragStart,
                                 fillContainer = true
                             )
+                        }
+                    }
+
+                    // Foreground poster accents (e.g., Scrapbook translucent diagonal masking tape corners)
+                    if (effectiveEditState.frameCustomization.resolvedDefinition().isPosterTemplate) {
+                        Canvas(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .testTag("editor_frame_foreground_canvas")
+                        ) {
+                            val sx = size.width / metrics.totalWidthPx.toFloat().coerceAtLeast(1f)
+                            val sy = size.height / metrics.totalHeightPx.toFloat().coerceAtLeast(1f)
+                            val scaledMetrics = ResolvedPrintFrameMetrics(
+                                hasBorder = true,
+                                sideBorderPx = (metrics.sideBorderPx * sx).roundToInt(),
+                                topBorderPx = (metrics.topBorderPx * sy).roundToInt(),
+                                bottomBorderPx = (metrics.bottomBorderPx * sy).roundToInt(),
+                                gapPx = (metrics.gapPx * sy).roundToInt(),
+                                cornerRadiusPx = metrics.cornerRadiusPx * min(sx, sy),
+                                totalWidthPx = size.width.roundToInt().coerceAtLeast(1),
+                                totalHeightPx = size.height.roundToInt().coerceAtLeast(1),
+                                showMemoryArea = metrics.showMemoryArea
+                            )
+                            val photoW = virtualPhotoW * sx
+                            val photoH = virtualPhotoH * sy
+                            val photoRects = (0 until panelCount).map { idx ->
+                                val left = scaledMetrics.sideBorderPx.toFloat()
+                                val top = scaledMetrics.topBorderPx + idx * (photoH + scaledMetrics.gapPx)
+                                RectF(left, top, left + photoW, top + photoH)
+                            }
+                            drawIntoCanvas { canvas ->
+                                resolvedRenderer.renderForegroundFrameAccents(
+                                    canvas = canvas.nativeCanvas,
+                                    metrics = scaledMetrics,
+                                    photoRects = photoRects,
+                                    editState = effectiveEditState
+                                )
+                            }
                         }
                     }
                 }

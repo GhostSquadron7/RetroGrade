@@ -11,7 +11,8 @@ import org.json.JSONObject
 enum class PrintFrameCategory(val displayName: String) {
     ORIGINAL("Original"),
     VINTAGE("Vintage"),
-    MODERN("Modern")
+    MODERN("Modern"),
+    POSTER("Poster")
 }
 
 /**
@@ -24,7 +25,9 @@ enum class FrameTextureStyle {
     MATTE_DARKROOM,
     FILM_NEGATIVE,
     OLD_POSTCARD,
-    SOFT_MATTE
+    SOFT_MATTE,
+    ARCHIVAL_COTTON,
+    KRAFT_SCRAPBOOK
 }
 
 /**
@@ -37,8 +40,31 @@ enum class FrameDecorationStyle {
     FILM_SPROCKETS,
     POSTCARD_MARKS,
     EDITORIAL_TYPOGRAPHY,
-    MODERN_OUTLINE
+    MODERN_OUTLINE,
+    POSTER_MAGAZINE_COVER,
+    POSTER_FILM_STRIP,
+    POSTER_POLAROID_STACK,
+    POSTER_POSTCARD,
+    POSTER_ART_PRINT,
+    POSTER_FILM_POSTER,
+    POSTER_SCRAPBOOK,
+    POSTER_VINTAGE_CINEMA
 }
+
+/**
+ * Restricted editable text slot on poster templates that contain customizable place/title text
+ * (e.g., Postcard destination/stamp replacing "Italy"/"ITALY", Art Print headline replacing "ITALIAN SUMMER").
+ */
+@Immutable
+data class FrameEditableTextSlot(
+    val id: String,
+    val label: String,
+    val defaultText: String,
+    val placeholder: String,
+    val prefix: String = "",
+    val maxLength: Int = 32,
+    val uppercaseByDefault: Boolean = false
+)
 
 /**
  * Alignment options for the optional RetroGrade Signature watermark inside the border.
@@ -96,11 +122,15 @@ data class PrintFrameDefinition(
     val defaultShowMemoryArea: Boolean = true,
     val defaultSignaturePosition: SignaturePosition = SignaturePosition.BOTTOM_RIGHT,
     val exportMaxDimensionPx: Int = 2400,
-    val legacyFrameStyle: PolaroidFrameStyle = PolaroidFrameStyle.CLASSIC_WHITE
+    val legacyFrameStyle: PolaroidFrameStyle = PolaroidFrameStyle.CLASSIC_WHITE,
+    val editableTextSlots: List<FrameEditableTextSlot> = emptyList(),
+    val hasBuiltInBrandMark: Boolean = false
 ) {
     val defaultBorderComposeColor: Color get() = Color(defaultBorderColorArgb)
     val defaultStrokeComposeColor: Color get() = Color(defaultStrokeColorArgb)
     val defaultInkComposeColor: Color get() = Color(defaultInkColorArgb)
+    val isPosterTemplate: Boolean get() = category == PrintFrameCategory.POSTER
+    val hasEditableText: Boolean get() = editableTextSlots.isNotEmpty()
 }
 
 /**
@@ -114,9 +144,19 @@ data class FrameCustomizationState(
     val cornerRadiusOverride: Float? = null,
     val textureIntensityOverride: Float? = null,
     val showMemoryArea: Boolean? = null,
-    val addFrameToStandard: Boolean = false
+    val addFrameToStandard: Boolean = false,
+    val customTextValues: Map<String, String> = emptyMap()
 ) {
     fun resolvedDefinition(): PrintFrameDefinition = PrintFrameRegistry.findById(frameId)
+
+    fun resolvedEditableText(slot: FrameEditableTextSlot): String =
+        customTextValues[slot.id] ?: slot.defaultText
+
+    fun hasCustomTextChanges(definition: PrintFrameDefinition = resolvedDefinition()): Boolean =
+        definition.editableTextSlots.any { slot ->
+            val current = customTextValues[slot.id]
+            current != null && current != slot.defaultText
+        }
 
     fun effectiveBorderColorArgb(): Int = customBorderColorArgb ?: resolvedDefinition().defaultBorderColorArgb
 
@@ -150,7 +190,8 @@ data class FrameCustomizationState(
             cornerRadiusOverride == null &&
             textureIntensityOverride == null &&
             showMemoryArea == null &&
-            !addFrameToStandard
+            !addFrameToStandard &&
+            customTextValues.isEmpty()
 
     fun toJsonObject(): JSONObject = JSONObject().apply {
         put("frameId", frameId)
@@ -160,6 +201,11 @@ data class FrameCustomizationState(
         if (textureIntensityOverride != null) put("textureIntensityOverride", textureIntensityOverride.toDouble())
         if (showMemoryArea != null) put("showMemoryArea", showMemoryArea)
         put("addFrameToStandard", addFrameToStandard)
+        if (customTextValues.isNotEmpty()) {
+            val textObj = JSONObject()
+            customTextValues.forEach { (k, v) -> textObj.put(k, v) }
+            put("customTextValues", textObj)
+        }
     }
 
     companion object {
@@ -225,7 +271,17 @@ data class FrameCustomizationState(
                     obj.optDouble("textureIntensityOverride", 0.0).toFloat().coerceIn(0f, 1f)
                 } else null,
                 showMemoryArea = if (obj.has("showMemoryArea")) obj.optBoolean("showMemoryArea") else null,
-                addFrameToStandard = obj.optBoolean("addFrameToStandard", false)
+                addFrameToStandard = obj.optBoolean("addFrameToStandard", false),
+                customTextValues = buildMap {
+                    val textObj = obj.optJSONObject("customTextValues")
+                    if (textObj != null) {
+                        val keys = textObj.keys()
+                        while (keys.hasNext()) {
+                            val key = keys.next()
+                            put(key, textObj.optString(key, ""))
+                        }
+                    }
+                }
             )
         }
 
@@ -262,12 +318,13 @@ data class FrameCustomizationState(
 }
 
 /**
- * Optional RetroGrade Signature watermark configuration.
- * Disabled by default; never forced on any photograph.
+ * RetroGrade Signature watermark configuration.
+ * Automatically enabled by default on every newly captured photograph (Bottom Right, Small, 78% opacity),
+ * and freely removable or customizable per individual photo without affecting future captures.
  */
 @Immutable
 data class SignatureWatermarkConfig(
-    val enabled: Boolean = false,
+    val enabled: Boolean = true,
     val position: SignaturePosition = SignaturePosition.BOTTOM_RIGHT,
     val size: SignatureSize = SignatureSize.SMALL,
     val opacity: Float = DEFAULT_OPACITY
@@ -286,10 +343,24 @@ data class SignatureWatermarkConfig(
         const val MAX_OPACITY = 1.0f
         const val DEFAULT_OPACITY = 0.78f
 
-        val DEFAULT = SignatureWatermarkConfig()
+        /** Default automatic watermark applied to every newly captured photograph. */
+        val DEFAULT = SignatureWatermarkConfig(
+            enabled = true,
+            position = SignaturePosition.BOTTOM_RIGHT,
+            size = SignatureSize.SMALL,
+            opacity = DEFAULT_OPACITY
+        )
+
+        /** Explicitly disabled watermark (used for legacy photos without signature metadata and Original compare). */
+        val DISABLED = SignatureWatermarkConfig(
+            enabled = false,
+            position = SignaturePosition.BOTTOM_RIGHT,
+            size = SignatureSize.SMALL,
+            opacity = DEFAULT_OPACITY
+        )
 
         fun fromJsonObject(obj: JSONObject?): SignatureWatermarkConfig {
-            if (obj == null) return DEFAULT
+            if (obj == null) return DISABLED
             return SignatureWatermarkConfig(
                 enabled = obj.optBoolean("enabled", false),
                 position = SignaturePosition.fromName(obj.optString("position", SignaturePosition.BOTTOM_RIGHT.name)),

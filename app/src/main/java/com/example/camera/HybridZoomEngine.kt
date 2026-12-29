@@ -35,8 +35,38 @@ sealed interface ZoomControlPlan {
  */
 object HybridZoomEngine {
 
+    /**
+     * Maximum permitted overall magnification relative to the primary 1× camera across
+     * all cameras (front & rear), optical/hybrid/digital zoom paths, and UI controls.
+     */
+    const val MAX_OVERALL_ZOOM: Float = 10f
+
     private const val HYSTERESIS_BAND_FRACTION = 0.08f
     private const val OPTICAL_MATCH_TOLERANCE = 0.045f
+
+    /**
+     * Clamps any requested or restored overall magnification safely into
+     * `[minZoom, min(maxZoom, MAX_OVERALL_ZOOM)]`.
+     */
+    fun clampOverallZoom(zoom: Float, minZoom: Float = 1f, maxZoom: Float = MAX_OVERALL_ZOOM): Float {
+        val safeMin = minZoom.takeIf { it.isFinite() && it >= 0.25f } ?: 1f
+        val safeMax = maxZoom.takeIf { it.isFinite() }
+            ?.coerceIn(safeMin, MAX_OVERALL_ZOOM)
+            ?: MAX_OVERALL_ZOOM.coerceAtLeast(safeMin)
+        val safeZoom = zoom.takeIf { it.isFinite() && it > 0f } ?: 1f
+        return safeZoom.coerceIn(safeMin, safeMax)
+    }
+
+    /**
+     * Computes the maximum sensor-relative zoom permitted for [lens] without exceeding
+     * [MAX_OVERALL_ZOOM] relative to the primary 1× camera.
+     */
+    fun maxPermittedSensorRelativeZoom(lens: PhysicalCameraLens): Float {
+        val opticalMag = lens.opticalMagnification.takeIf { it.isFinite() && it >= 0.25f } ?: 1f
+        val overallCapRelative = (MAX_OVERALL_ZOOM / opticalMag).coerceAtLeast(1f)
+        val hardwareMax = lens.capabilities.effectiveMaxSensorZoom.coerceAtLeast(1f)
+        return minOf(hardwareMax, overallCapRelative).coerceAtLeast(1f)
+    }
 
     /**
      * Computes the true public Camera2 zoom range `[minZoom, maxZoom]` independently for [facing].
@@ -71,7 +101,7 @@ object HybridZoomEngine {
             } else {
                 lens.opticalMagnification.coerceAtLeast(0.25f)
             }
-        }
+        }.coerceAtMost(MAX_OVERALL_ZOOM)
         val maxOptical = zoomCapableLenses.maxOf { lens ->
             if (lens.isVariableOpticalZoom && lens.primaryFocalLengthMm > 0.1f) {
                 (lens.opticalMagnification * (lens.maxOpticalFocalLengthMm / lens.primaryFocalLengthMm))
@@ -79,7 +109,7 @@ object HybridZoomEngine {
             } else {
                 lens.opticalMagnification.coerceAtLeast(1f)
             }
-        }
+        }.coerceAtMost(MAX_OVERALL_ZOOM)
 
         val distinctOpticalStops = zoomCapableLenses.map {
             OpticalCalibrationMath.snapDisplayMagnification(it.opticalMagnification)
@@ -89,14 +119,15 @@ object HybridZoomEngine {
             val hasVariable = zoomCapableLenses.any { it.isVariableOpticalZoom }
             return ZoomRangeSummary(
                 minZoom = minOptical,
-                maxZoom = maxOptical.coerceAtLeast(minOptical),
+                maxZoom = maxOptical.coerceAtLeast(minOptical).coerceAtMost(MAX_OVERALL_ZOOM),
                 maxHardwareDigitalZoom = 1f,
                 supportsContinuousZoom = hasVariable,
                 hasMultipleOpticalLenses = distinctOpticalStops
             )
         }
 
-        // SMART_HYBRID: derive true min & max strictly from public Camera2 hardware limits for this facing
+        // SMART_HYBRID: derive true min & max strictly from public Camera2 hardware limits for this facing,
+        // capped at RetroGrade's maximum overall magnification (10×) without artificially extending weaker devices.
         val logicalForFacing = profile.logicalMappingForFacing(facing)
         val logicalMin = logicalForFacing?.minZoomRatio?.takeIf { it.isFinite() && it >= 0.25f }
         val logicalMax = logicalForFacing?.maxZoomRatio?.takeIf { it.isFinite() && it >= 1f }
@@ -108,6 +139,7 @@ object HybridZoomEngine {
         ) {
             computedMin = logicalMin
         }
+        computedMin = computedMin.coerceAtMost(MAX_OVERALL_ZOOM)
 
         val maxFromPhysicalLenses = zoomCapableLenses.maxOf { lens ->
             when (lens.routingMode) {
@@ -138,13 +170,13 @@ object HybridZoomEngine {
         }
 
         val computedMax = maxOf(maxOptical, maxFromPhysicalLenses, maxFromLogical, computedMin)
-            .coerceAtLeast(1f)
+            .coerceIn(computedMin.coerceAtLeast(1f), MAX_OVERALL_ZOOM)
 
         val maxHardwareDigital = maxOf(
             zoomCapableLenses.maxOf { it.capabilities.effectiveMaxSensorZoom },
             logicalMax ?: 1f,
             logicalDigitalMax
-        ).coerceAtLeast(1f)
+        ).coerceIn(1f, MAX_OVERALL_ZOOM)
 
         return ZoomRangeSummary(
             minZoom = computedMin,
@@ -172,12 +204,15 @@ object HybridZoomEngine {
         val primaryEqMm = resolvePrimaryEquivalentFocalMm(lenses)
         val range = computeZoomRange(profile, facing, zoomMode, restrictedLensIds)
 
-        // 1. Always start with every verified native optical lens for this facing
+        // 1. Always start with every verified native optical lens within the permitted <= 10× range
         val stops = mutableListOf<ZoomStopOption>()
         lenses.forEach { lens ->
+            val snappedMag = OpticalCalibrationMath.snapDisplayMagnification(lens.opticalMagnification)
+            val isSpecialLens = lens.lensType == LensType.MACRO || lens.lensType == LensType.MONOCHROME
+            if (!isSpecialLens && snappedMag > MAX_OVERALL_ZOOM + 0.01f) return@forEach
             stops += ZoomStopOption(
                 id = "optical_${lens.id}",
-                magnification = OpticalCalibrationMath.snapDisplayMagnification(lens.opticalMagnification),
+                magnification = snappedMag.coerceAtMost(MAX_OVERALL_ZOOM),
                 magnificationLabel = lens.magnificationLabel,
                 focalLengthLabel = lens.focalLengthLabel,
                 kind = ActiveZoomKind.OPTICAL,
@@ -190,22 +225,24 @@ object HybridZoomEngine {
             return stops
         }
 
-        // 2. Add practical supported intermediate / extended hybrid & digital stops strictly within [minZoom, maxZoom]
-        val zoomCandidates = if (facing == CameraFacingKind.FRONT) {
-            listOf(1.5f, 2f, 3f)
+        // 2. Add practical supported intermediate / extended hybrid & digital stops strictly within [minZoom, min(maxZoom, 10×)]
+        val effectiveRangeMax = range.maxZoom.coerceAtMost(MAX_OVERALL_ZOOM)
+        val zoomCandidates = if (facing == CameraFacingKind.FRONT && effectiveRangeMax < 2.95f) {
+            listOf(1.5f, 2f)
         } else {
-            listOf(2f, 3f, 5f, 10f, 20f, 30f)
+            listOf(2f, 3f, 6f, 8f)
         }
 
         val existingOpticalMags = lenses
             .filter { it.lensType != LensType.MACRO && it.lensType != LensType.MONOCHROME }
             .map { OpticalCalibrationMath.snapDisplayMagnification(it.opticalMagnification) }
 
-        val maxExtraDigitalStops = if (facing == CameraFacingKind.FRONT) 2 else 3
+        val maxExtraDigitalStops = 4
         val addedExtras = mutableListOf<ZoomStopOption>()
 
         for (candidate in zoomCandidates) {
-            if (candidate < range.minZoom - 0.01f || candidate > range.maxZoom + 0.01f) continue
+            if (candidate > MAX_OVERALL_ZOOM + 0.01f) continue
+            if (candidate < range.minZoom - 0.01f || candidate > effectiveRangeMax + 0.01f) continue
             val isTooCloseToOptical = existingOpticalMags.any { opt ->
                 abs(candidate - opt) / opt.coerceAtLeast(0.5f) < 0.18f
             }
@@ -240,7 +277,7 @@ object HybridZoomEngine {
             )
         }
 
-        // Keep the quick bar tidy (avoid 10+ tiny pills) while ensuring useful stops like 2× and upper range are reachable
+        // Keep the quick bar tidy (avoid 10+ tiny pills) while ensuring useful stops like 2× and upper range (6×, 8×) are reachable
         val curatedExtras = selectTidyExtraStops(addedExtras, maxExtraDigitalStops)
 
         // Separate special-purpose Macro/Mono lenses at the end so numeric zoom ratios stay cleanly ordered
@@ -262,7 +299,7 @@ object HybridZoomEngine {
         val selected = mutableListOf<ZoomStopOption>()
         // Always prioritize 2x (portrait/medium crop) when present
         candidates.firstOrNull { abs(it.magnification - 2f) < 0.05f }?.let { selected += it }
-        // Prioritize 10x or highest available milestone for extended zoom
+        // Prioritize 8x or highest available milestone for extended zoom
         val remaining = candidates.filterNot { it in selected }
         if (remaining.isNotEmpty() && selected.size < maxCount) {
             val midIdx = remaining.size / 2
@@ -297,24 +334,30 @@ object HybridZoomEngine {
         if (lenses.isEmpty()) return null
 
         val range = computeZoomRange(profile, facing, zoomMode, restrictedLensIds)
-        val clampedOverall = requestedZoom.takeIf { it.isFinite() }
-            ?.coerceIn(range.minZoom, range.maxZoom)
-            ?: 1f
+        val effectiveMaxOverall = range.maxZoom.coerceAtMost(MAX_OVERALL_ZOOM)
+        val clampedOverall = clampOverallZoom(
+            zoom = requestedZoom,
+            minZoom = range.minZoom,
+            maxZoom = effectiveMaxOverall
+        )
 
         val primaryLens = lenses.firstOrNull { it.lensType == LensType.PRIMARY_WIDE }
             ?: lenses.minByOrNull { abs(it.opticalMagnification - 1f) }
             ?: lenses.first()
         val primaryEqMm = resolvePrimaryEquivalentFocalMm(lenses)
 
-        // Filter out Macro/Mono from automatic continuous zoom selection unless explicitly active at 1x
+        // Filter out Macro/Mono and any >10× exotic lens from automatic continuous zoom selection
         val zoomCandidates = lenses.filter {
-            it.lensType != LensType.MACRO && it.lensType != LensType.MONOCHROME
+            it.lensType != LensType.MACRO &&
+                it.lensType != LensType.MONOCHROME &&
+                it.opticalMagnification <= MAX_OVERALL_ZOOM + 0.05f
         }.ifEmpty { lenses }
 
         if (zoomMode == CameraZoomMode.OPTICAL_ONLY) {
             val bestOptical = zoomCandidates.minByOrNull { abs(it.opticalMagnification - clampedOverall) }
                 ?: primaryLens
             val effectiveOpticalMag = OpticalCalibrationMath.snapDisplayMagnification(bestOptical.opticalMagnification)
+                .coerceAtMost(MAX_OVERALL_ZOOM)
             return HybridZoomDecision(
                 requestedOverallZoom = effectiveOpticalMag,
                 effectiveOverallZoom = effectiveOpticalMag,
@@ -360,20 +403,23 @@ object HybridZoomEngine {
                     } else null
                 }
             val clampedLogical = if (logicalRange != null) {
-                clampedOverall.coerceIn(logicalRange.lower, logicalRange.upper)
+                val cappedUpper = minOf(logicalRange.upper, MAX_OVERALL_ZOOM).coerceAtLeast(logicalRange.lower)
+                clampedOverall.coerceIn(logicalRange.lower, cappedUpper)
             } else {
-                clampedOverall.coerceAtLeast(1f)
+                clampedOverall.coerceIn(1f, MAX_OVERALL_ZOOM)
             }
-            effectiveOverallZoom = clampedLogical
-            sensorRelativeZoom = (clampedLogical / bestLens.opticalMagnification.coerceAtLeast(0.25f))
+            effectiveOverallZoom = clampedLogical.coerceAtMost(MAX_OVERALL_ZOOM)
+            sensorRelativeZoom = (effectiveOverallZoom / bestLens.opticalMagnification.coerceAtLeast(0.25f))
                 .coerceAtLeast(1f)
         } else {
-            val rawRelative = clampedOverall / bestLens.opticalMagnification.coerceAtLeast(0.25f)
+            val opticalMag = bestLens.opticalMagnification.coerceAtLeast(0.25f)
+            val rawRelative = clampedOverall / opticalMag
             val sensorMin = bestLens.capabilities.logicalZoomRatioRange?.lower
                 ?.takeIf { it.isFinite() && it in 0.25f..1f } ?: 1f
-            val sensorMax = bestLens.capabilities.effectiveMaxSensorZoom.coerceAtLeast(1f)
+            // Never allow telephoto sensor-relative digital zoom to exceed the overall 10× limit
+            val sensorMax = maxPermittedSensorRelativeZoom(bestLens)
             sensorRelativeZoom = rawRelative.coerceIn(sensorMin, sensorMax)
-            effectiveOverallZoom = bestLens.opticalMagnification * sensorRelativeZoom
+            effectiveOverallZoom = (opticalMag * sensorRelativeZoom).coerceAtMost(MAX_OVERALL_ZOOM)
         }
 
         val isAtNativeOptical = abs(sensorRelativeZoom - 1f) <= OPTICAL_MATCH_TOLERANCE &&
@@ -602,7 +648,8 @@ object HybridZoomEngine {
             if (lens.routingMode == CameraRoutingMode.LOGICAL_ZOOM_RATIO_VERIFIED &&
                 sdkInt >= Build.VERSION_CODES.R
             ) {
-                val targetRatio = lens.logicalZoomRatioTarget ?: return ZoomControlPlan.NativeUnzoomed
+                val targetRatio = lens.logicalZoomRatioTarget?.coerceAtMost(MAX_OVERALL_ZOOM)
+                    ?: return ZoomControlPlan.NativeUnzoomed
                 return ZoomControlPlan.ControlZoomRatio(targetRatio)
             }
             if (sdkInt >= Build.VERSION_CODES.R && lens.capabilities.supportsLogicalZoomRatio) {
@@ -614,19 +661,29 @@ object HybridZoomEngine {
             return ZoomControlPlan.NativeUnzoomed
         }
 
-        val targetRatio = if (useLogicalMultiCameraZoom) requestedOverallZoom else sensorRelativeZoom
+        // Enforce RetroGrade's 10× overall magnification ceiling directly in the Camera2 execution plan
+        val maxAllowedRatio = if (useLogicalMultiCameraZoom) {
+            MAX_OVERALL_ZOOM
+        } else {
+            maxPermittedSensorRelativeZoom(lens)
+        }
+        val rawTarget = if (useLogicalMultiCameraZoom) requestedOverallZoom else sensorRelativeZoom
+        val targetRatio = rawTarget.takeIf { it.isFinite() && it > 0f }
+            ?.coerceAtMost(maxAllowedRatio)
+            ?: 1f
 
         // Preferred path on API 30+: CONTROL_ZOOM_RATIO (never also set SCALER_CROP_REGION)
         if (sdkInt >= Build.VERSION_CODES.R && lens.capabilities.supportsLogicalZoomRatio) {
             val range = lens.capabilities.logicalZoomRatioRange
             if (range != null && range.upper > range.lower) {
-                val clamped = targetRatio.coerceIn(range.lower, range.upper)
+                val cappedUpper = minOf(range.upper, maxAllowedRatio).coerceAtLeast(range.lower)
+                val clamped = targetRatio.coerceIn(range.lower, cappedUpper)
                 return ZoomControlPlan.ControlZoomRatio(clamped)
             }
         }
 
         // Fallback path on API < 30 or devices without CONTROL_ZOOM_RATIO: SCALER_CROP_REGION
-        val maxDigital = lens.capabilities.maxDigitalZoom.coerceAtLeast(1f)
+        val maxDigital = minOf(lens.capabilities.maxDigitalZoom.coerceAtLeast(1f), maxAllowedRatio)
         if (activeArraySize != null && targetRatio > 1.005f && maxDigital > 1.005f) {
             val clampedZoom = targetRatio.coerceIn(1f, maxDigital)
             val cropRect = computeScalerCropRegion(
@@ -670,20 +727,20 @@ object HybridZoomEngine {
     }
 
     /**
-     * Maps logarithmic slider progress `[0f, 1f]` <-> zoom ratio `[minZoom, maxZoom]` so
-     * fine-grained control between 0.5×–3× feels just as smooth as extended zoom up to 30×+.
+     * Maps logarithmic slider progress `[0f, 1f]` <-> zoom ratio `[minZoom, min(maxZoom, 10×)]` so
+     * fine-grained control between 0.5×–3× feels just as smooth as extended zoom up to 10×.
      */
     fun sliderProgressToZoom(progress: Float, minZoom: Float, maxZoom: Float): Float {
-        val lo = minZoom.coerceAtLeast(0.25f)
-        val hi = maxZoom.coerceAtLeast(lo)
+        val lo = minZoom.coerceAtLeast(0.25f).coerceAtMost(MAX_OVERALL_ZOOM)
+        val hi = maxZoom.coerceIn(lo, MAX_OVERALL_ZOOM)
         if (hi <= lo + 0.001f) return lo
         val p = progress.coerceIn(0f, 1f)
         return (lo * (hi / lo).toDouble().pow(p.toDouble())).toFloat().coerceIn(lo, hi)
     }
 
     fun zoomToSliderProgress(zoom: Float, minZoom: Float, maxZoom: Float): Float {
-        val lo = minZoom.coerceAtLeast(0.25f)
-        val hi = maxZoom.coerceAtLeast(lo)
+        val lo = minZoom.coerceAtLeast(0.25f).coerceAtMost(MAX_OVERALL_ZOOM)
+        val hi = maxZoom.coerceIn(lo, MAX_OVERALL_ZOOM)
         if (hi <= lo + 0.001f) return 0f
         val z = zoom.coerceIn(lo, hi)
         return (ln((z / lo).toDouble()) / ln((hi / lo).toDouble())).toFloat().coerceIn(0f, 1f)

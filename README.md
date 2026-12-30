@@ -8,20 +8,22 @@ RetroGrade processes all camera photos, film presets, print frames, and edits **
 
 ---
 
-## Direct APK Download (v1.3.2)
+## Direct APK Download (v1.3.3)
 
-- **Latest Stable Android APK (v1.3.2):** [https://github.com/GhostSquadron7/RetroGrade/releases/download/v1.3.2/RetroGrade.apk](https://github.com/GhostSquadron7/RetroGrade/releases/download/v1.3.2/RetroGrade.apk)
+- **Latest Stable Android APK (v1.3.3):** [https://github.com/GhostSquadron7/RetroGrade/releases/download/v1.3.3/RetroGrade.apk](https://github.com/GhostSquadron7/RetroGrade/releases/download/v1.3.3/RetroGrade.apk)
 - **Always-Latest Direct Download:** [https://github.com/GhostSquadron7/RetroGrade/releases/latest/download/RetroGrade.apk](https://github.com/GhostSquadron7/RetroGrade/releases/latest/download/RetroGrade.apk)
 - **Source Code Repository:** [https://github.com/GhostSquadron7/RetroGrade](https://github.com/GhostSquadron7/RetroGrade)
 - **All Versions & Release History:** [https://github.com/GhostSquadron7/RetroGrade/releases](https://github.com/GhostSquadron7/RetroGrade/releases)
 
 ---
 
-## What's New in v1.3.2
+## What's New in v1.3.3
 
-- **Permanent Release Signing Identity:** Official GitHub Releases now strictly require permanent production signing credentials (`assembleRelease`) and run mandatory Android `apksigner` signature verification, certificate SHA-256 fingerprint pinning, and `aapt2` manifest checks before publishing — permanently eliminating signing certificate mismatches on future updates.
-- **Smarter In-App Update Verification & Migration Guidance:** `update.json` now publishes the verified `signingCertSha256` fingerprint separately from the APK file `sha256` checksum. If an older debug-signed testing build detects a signing mismatch, RetroGrade stops repeatedly offering the incompatible APK download and shows clear photo-safe migration steps without ever weakening signature security.
-- **Includes All v1.3.1 & v1.3.0 Improvements:** Seamless lens switching, intelligent autofocus, OIS/AE stabilization, 8 Poster Frames, automatic RetroGrade Signature watermark, physical Volume Button Shutter & Zoom, and the `0.5× | 1× | 2× | 3× | 6× | 8×` zoom selector (`10×` cap).
+- **Premium Magazine Cover Poster Frame:** Full-bleed vertical editorial poster with subtle readability gradients, classic white serif `RetroGrade Magazine` masthead, `VOL. 01 / ISSUE 07` edition markings, stacked `Travel / Style / Culture` editorial words, and a crisp bottom-right EAN-13 barcode.
+- **Cinematic Film Poster Frame:** Deep matte-black analog poster with a multi-layered vertical orange-to-golden-yellow left-edge analog light leak, centered photographic framing, expressive white handwritten `Memories` script with a curved underline flourish, and a centered multicolour `RetroGrade` signature mark toggleable via **Edit → Signature**.
+- **Smart Auto-Hide Film Preset Carousel & Adaptive Zoom Positioning:** Launches in a clean, unobstructed collapsed state (`Film Presets · 26`) with the single shared zoom selector positioned cleanly below the live preview. Expanding reveals all 26 presets and the Library tile with an intelligent 3-second inactivity auto-collapse that pauses during scrolling, touching, Library browsing, and capture.
+- **Minimal Checkmark Save Button:** Refined Photo Studio's top-right save control into a compact 48dp rounded-square orange icon-only checkmark button (`"Save edits"` accessible description) while preserving all non-destructive save and export functionality.
+- **Seamless In-Place Upgrade from v1.3.2:** Signed with RetroGrade's permanent release keystore (`retrograde-release.jks`, alias `retrograde`) for smooth in-app updates via **Settings → Check for Updates**.
 
 ---
 
@@ -39,7 +41,7 @@ RetroGrade processes all camera photos, film presets, print frames, and edits **
 
 ## Compatibility & App Details
 
-- **Current Version:** `v1.3.2` (`versionCode = 6`)
+- **Current Version:** `v1.3.3` (`versionCode = 7`)
 - **Minimum Android Version:** Android 8.0 Oreo (**API 26**)
 - **Target / Compile SDK:** Android API 36
 - **Application ID:** `com.aistudio.snapora.vxkrmp`
@@ -59,7 +61,7 @@ Earlier `v1.3.0` and `v1.3.1` GitHub testing releases were signed with ephemeral
 1. **Export/preserve your photos first:** Open RetroGrade's **Print Box** and export/save any prints you want to keep into device storage (`Pictures/RetroGrade`). Already-saved gallery images remain safe in shared storage.
 2. **Note your preferences:** Uninstalling removes app-private Print Box edit history, favorite presets, and Settings preferences.
 3. **Uninstall the older testing build manually** (RetroGrade will never uninstall itself automatically).
-4. **Install `RetroGrade.apk` (`v1.3.2`)** from GitHub Releases. Every release from `v1.3.2` onward uses the same permanent signing key so future updates install smoothly in place.
+4. **Install `RetroGrade.apk` (`v1.3.3`)** from GitHub Releases. Every release from `v1.3.2` onward uses the same permanent signing key so future updates install smoothly in place.
 
 ### First-Time Installation
 1. Open the [direct download link](https://github.com/GhostSquadron7/RetroGrade/releases/latest/download/RetroGrade.apk) in your phone's browser.
@@ -84,11 +86,11 @@ Earlier `v1.3.0` and `v1.3.1` GitHub testing releases were signed with ephemeral
 - Compiles Kotlin, runs Android Lint (`:app:lintDebug`), executes all JVM/Robolectric unit tests (`:app:testDebugUnitTest`), builds `RetroGrade.apk`, and uploads downloadable artifacts.
 
 ### Automatic GitHub Releases (`.github/workflows/android-release.yml`)
-Whenever a version tag starting with `v` is published (e.g., `v1.3.2`):
+Whenever a version tag starting with `v` is published (e.g., `v1.3.3`):
 
 ```bash
-git tag v1.3.2
-git push origin v1.3.2
+git tag v1.3.3
+git push origin v1.3.3
 ```
 
 GitHub Actions automatically:
@@ -134,6 +136,7 @@ keytool -list -v -keystore retrograde-release.jks -alias retrograde | grep "SHA2
 
 ## Version History
 
+- **`v1.3.3` (`versionCode 7`) — Premium Magazine & Cinematic Poster Frames + Smart Auto-Hide Preset Carousel:** Introduced the redesigned full-bleed `Magazine Cover` poster frame and matte-black light-leak `Film Poster` frame with bundled handwritten `Alex Brush` script and Signature-controlled centered branding; transformed the camera's Film Preset Carousel into a default-collapsed, 3-second inactivity auto-hiding dock with unobstructed adaptive zoom selector positioning below the live preview.
 - **`v1.3.2` (`versionCode 6`) — Permanent Release Signing & Seamless Updates:** Mandated permanent release signing (`assembleRelease`) in GitHub Actions with `apksigner` certificate-pin verification and `aapt2` manifest checks, removed debug-signed release fallbacks, added `signingCertSha256` to `update.json`, and enhanced in-app signing mismatch detection to stop repeated incompatible download prompts and show photo-safe migration guidance.
 - **`v1.3.1` (`versionCode 5`) — Seamless Camera & Autofocus Optimization:** Zero-rebind logical zoom switching, CameraDevice reuse on physical-stream switches, preview frame retention with atomic sensor color-norm staging, coalesced smooth hardware zoom glides, orientation/crop-aware tap-to-focus with real AF lock telemetry and bounded shutter AF readiness, close-up macro optimization in Smart Hybrid mode, OIS/EIS interference prevention, and centralized `CameraEngineState` lifecycle management.
 - **`v1.3.0` (`versionCode 4`) — Creative Frames, Signature & In-App Updates:** Added 8 new layered Poster Collection frames with editable text areas on Postcard & Art Print, automatic default RetroGrade Signature watermark on every capture across all modes, native GitHub in-app update checker with verified streaming APK installation, physical Volume Button Shutter & Zoom, and updated `0.5× | 1× | 2× | 3× | 6× | 8×` zoom selector with a 10× maximum hybrid zoom cap.
@@ -149,7 +152,7 @@ Found an issue or device-specific camera quirk? Open an issue at [https://github
 
 Please include:
 1. Device model and Android version (e.g., Pixel 8, Android 15).
-2. RetroGrade version (e.g., `v1.3.2`).
+2. RetroGrade version (e.g., `v1.3.3`).
 3. Steps to reproduce and whether it happened on front or rear camera.
 
 ---

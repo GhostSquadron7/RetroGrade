@@ -918,14 +918,19 @@ class PrintFrameAndSignatureTest {
                     )
                     val out = renderer.composeSinglePrint(photo, state)
                     try {
-                        assertTrue("Poster ${frame.id} on $format must expand width", out.width > photo.width)
-                        assertTrue("Poster ${frame.id} on $format must expand height", out.height > photo.height)
+                        if (frame.isFullBleedPoster) {
+                            assertEquals("Full-bleed poster ${frame.id} on $format must keep photo width", photo.width, out.width)
+                            assertEquals("Full-bleed poster ${frame.id} on $format must keep photo height", photo.height, out.height)
+                        } else {
+                            assertTrue("Poster ${frame.id} on $format must expand width", out.width > photo.width)
+                            assertTrue("Poster ${frame.id} on $format must expand height", out.height > photo.height)
+                        }
                     } finally {
                         out.recycle()
                     }
                 }
 
-                // Also verify lazy 84px preview thumbnail rendering for every poster frame
+                // Also verify lazy preview thumbnail rendering for every poster frame
                 val thumb = thumbCache.getFrameThumbnail(
                     definition = frame,
                     sourceKey = "poster_thumb_test",
@@ -933,7 +938,11 @@ class PrintFrameAndSignatureTest {
                     format = PhotoFormat.CLASSIC_POLAROID
                 )
                 assertNotNull("Thumbnail for ${frame.id} must render cleanly", thumb)
-                assertTrue(thumb!!.width > 84 && thumb.height > 84)
+                if (frame.isFullBleedPoster) {
+                    assertTrue(thumb!!.width >= 84 && thumb.height > 84)
+                } else {
+                    assertTrue(thumb!!.width > 84 && thumb.height > 84)
+                }
             }
             thumbCache.trimCaches()
         } finally {

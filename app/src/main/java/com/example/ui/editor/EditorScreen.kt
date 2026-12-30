@@ -71,6 +71,7 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.R
@@ -139,7 +140,10 @@ fun EditorScreen(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween
         ) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier.weight(1f)
+            ) {
                 IconButton(
                     onClick = {
                         viewModel.soundAndHaptics.playButtonTap()
@@ -155,7 +159,9 @@ fun EditorScreen(
                 Text(
                     text = stringResource(R.string.editor_title),
                     style = MaterialTheme.typography.titleLarge,
-                    color = MaterialTheme.colorScheme.onBackground
+                    color = MaterialTheme.colorScheme.onBackground,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
                 )
             }
 
@@ -213,33 +219,11 @@ fun EditorScreen(
                     )
                 }
                 Spacer(modifier = Modifier.width(4.dp))
-                Button(
-                    onClick = { viewModel.saveEdits(onSaved) },
+                EditorSaveCheckButton(
                     enabled = !uiState.isLoading && !uiState.isSaving && uiState.photo != null,
-                    shape = RoundedCornerShape(14.dp),
-                    colors = ButtonDefaults.buttonColors(containerColor = TerracottaCoral),
-                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
-                    modifier = Modifier
-                        .heightIn(min = 48.dp)
-                        .testTag("editor_save_button")
-                ) {
-                    if (uiState.isSaving) {
-                        CircularProgressIndicator(
-                            color = Color.White,
-                            strokeWidth = 2.dp,
-                            modifier = Modifier.size(18.dp)
-                        )
-                    } else {
-                        Icon(
-                            imageVector = Icons.Default.Check,
-                            contentDescription = null,
-                            tint = Color.White,
-                            modifier = Modifier.size(18.dp)
-                        )
-                        Spacer(modifier = Modifier.width(4.dp))
-                        Text(stringResource(R.string.editor_save), color = Color.White)
-                    }
-                }
+                    isSaving = uiState.isSaving,
+                    onClick = { viewModel.saveEdits(onSaved) }
+                )
             }
         }
 
@@ -394,7 +378,8 @@ fun EditorScreen(
                         )
                         EditorTab.TEXT -> TextAndCaptionToolPanel(
                             caption = uiState.editState.caption,
-                            supportsCaption = uiState.editState.format.supportsCaption,
+                            supportsCaption = uiState.editState.format.supportsCaption &&
+                                uiState.editState.frameCustomization.resolvedDefinition().supportsMemoryArea,
                             selectedTextId = uiState.selectedTextId,
                             onCaptionChange = { viewModel.updateCaption(it) },
                             onAddOverlayText = { text, color, pill ->
@@ -649,3 +634,51 @@ private fun EditorTabButton(
         )
     }
 }
+
+/**
+ * Compact 48dp rounded-square icon-only Save button for Photo Studio's top-right action bar.
+ * Displays only a centered white checkmark on RetroGrade's TerracottaCoral orange surface,
+ * with a "Save edits" accessibility content description and duplicate-tap protection while saving.
+ */
+@Composable
+internal fun EditorSaveCheckButton(
+    enabled: Boolean,
+    isSaving: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val saveEditsCd = stringResource(R.string.editor_save_edits_cd)
+    Button(
+        onClick = onClick,
+        enabled = enabled && !isSaving,
+        shape = RoundedCornerShape(14.dp),
+        colors = ButtonDefaults.buttonColors(
+            containerColor = TerracottaCoral,
+            contentColor = Color.White,
+            disabledContainerColor = TerracottaCoral.copy(alpha = 0.55f),
+            disabledContentColor = Color.White.copy(alpha = 0.85f)
+        ),
+        contentPadding = PaddingValues(0.dp),
+        modifier = modifier
+            .size(48.dp)
+            .testTag("editor_save_button")
+    ) {
+        if (isSaving) {
+            CircularProgressIndicator(
+                color = Color.White,
+                strokeWidth = 2.2.dp,
+                modifier = Modifier
+                    .size(20.dp)
+                    .testTag("editor_save_progress")
+            )
+        } else {
+            Icon(
+                imageVector = Icons.Default.Check,
+                contentDescription = saveEditsCd,
+                tint = Color.White,
+                modifier = Modifier.size(23.dp)
+            )
+        }
+    }
+}
+

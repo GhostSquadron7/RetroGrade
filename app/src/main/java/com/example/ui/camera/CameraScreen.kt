@@ -85,6 +85,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -95,6 +96,8 @@ import androidx.compose.material.icons.filled.FlashAuto
 import androidx.compose.material.icons.filled.FlashOff
 import androidx.compose.material.icons.filled.FlashOn
 import androidx.compose.material.icons.filled.Flip
+import androidx.compose.material.icons.filled.KeyboardArrowDown
+import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material.icons.filled.PhotoLibrary
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Settings
@@ -164,7 +167,6 @@ import com.example.sensors.ShakeDetector
 import com.example.ui.components.DiscardTripleShotDialog
 import com.example.ui.components.OpticalLensSelectorBar
 import com.example.ui.components.PresetBrowserBottomSheet
-import com.example.ui.components.PresetThumbnailCarousel
 import com.example.ui.components.ProManualControlsBar
 import com.example.ui.components.SnaporaWordmark
 import com.example.ui.components.StandardAspectRatioSelector
@@ -271,6 +273,8 @@ fun CameraScreen(
         }
     }
     var showPresetBrowser by remember { mutableStateOf(false) }
+    val presetCarouselState = remember { PresetCarouselAutoHideState(initialExpanded = false) }
+    val carouselListState = rememberLazyListState()
     var showPresetBadgeOverlay by remember { mutableStateOf(false) }
     var presetBadgeInitialized by remember { mutableStateOf(false) }
     var viewfinderSizePx by remember { mutableStateOf(IntSize.Zero) }
@@ -321,6 +325,8 @@ fun CameraScreen(
     LaunchedEffect(uiState.selectedPresetId, liveFilterViewRef) {
         liveFilterViewRef?.updateGrading(uiState.selectedPreset.grading)
         if (presetBadgeInitialized) {
+            // Reset inactivity timer only if carousel is already expanded (never auto-expands)
+            presetCarouselState.recordUserInteraction()
             showPresetBadgeOverlay = true
             delay(1150)
             showPresetBadgeOverlay = false
@@ -329,10 +335,11 @@ fun CameraScreen(
         }
     }
 
-    // Intercept system back button to cancel timer countdown, prompt on unfinished Triple Shot, or dismiss ejected Polaroid
+    // Intercept system back button to cancel timer countdown, dismiss ejected Polaroid, collapse expanded preset carousel, or prompt on unfinished Triple Shot
     BackHandler(
         enabled = islandSession.isPrintOverlayActive ||
             uiState.isTimerCountingDown ||
+            presetCarouselState.isExpanded ||
             uiState.hasUnfinishedTripleShot
     ) {
         if (uiState.isTimerCountingDown) {
@@ -341,6 +348,8 @@ fun CameraScreen(
             viewModel.updateTimerCountdown(0)
         } else if (islandSession.isPrintOverlayActive && !islandSession.isSavingAction) {
             viewModel.retakePrint()
+        } else if (presetCarouselState.isExpanded) {
+            presetCarouselState.collapse()
         } else if (uiState.hasUnfinishedTripleShot) {
             viewModel.requestCancelTripleShot()
         }
@@ -390,6 +399,7 @@ fun CameraScreen(
                     }
                     countdownJob?.cancel()
                     countdownJob = null
+                    presetCarouselState.onBackgrounded()
                     viewModel.updateTimerCountdown(0)
                     viewModel.onCameraScreenPaused()
                 }
@@ -576,7 +586,7 @@ fun CameraScreen(
         }
     }
 
-    val effectiveTestingMode = BuildConfig.DEBUG && userSettings.cameraTestingModeEnabled
+    val effectiveTestingMode = BuildConfig.DEBUG && isEmulatorEnv && userSettings.cameraTestingModeEnabled
     val effectivePreferredCameraId = if (effectiveTestingMode) {
         userSettings.selectedTestCameraId ?: uiState.preferredCameraId
     } else {
@@ -1236,11 +1246,12 @@ fun CameraScreen(
                     ) {
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
                             modifier = Modifier
                                 .weight(1f, fill = false)
+                                .minimumInteractiveComponentSize()
                                 .clip(RoundedCornerShape(8.dp))
-                                .clickable { showPresetBrowser = true }
+                                .clickable { presetCarouselState.toggle() }
                                 .padding(horizontal = 4.dp, vertical = 2.dp)
                                 .testTag("camera_active_preset_readout")
                         ) {
@@ -1261,7 +1272,24 @@ fun CameraScreen(
                                 fontSize = 11.sp,
                                 color = Color(0xFFE7DDD1),
                                 maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f, fill = false)
+                            )
+                            Icon(
+                                imageVector = if (presetCarouselState.isExpanded) {
+                                    Icons.Default.KeyboardArrowDown
+                                } else {
+                                    Icons.Default.KeyboardArrowUp
+                                },
+                                contentDescription = stringResource(
+                                    if (presetCarouselState.isExpanded) {
+                                        R.string.camera_film_presets_collapse_cd
+                                    } else {
+                                        R.string.camera_film_presets_expand_cd
+                                    }
+                                ),
+                                tint = MustardGold,
+                                modifier = Modifier.size(14.dp)
                             )
                         }
                         Row(
@@ -1705,38 +1733,6 @@ fun CameraScreen(
                                         )
                                     }
                                 }
-
-                                // Dynamic Optical-First Hybrid Zoom & Lens Selector (plus optional developer-only Emulator Preview Mode)
-                                if (!fallbackToPreviewView && (uiState.visibleOpticalLenses.isNotEmpty() || uiState.isEmulatorLensDemoActive)) {
-                                    OpticalLensSelectorBar(
-                                        verifiedLenses = uiState.visibleOpticalLenses,
-                                        activeLens = uiState.activePhysicalLens,
-                                        displayMode = uiState.lensDisplayMode,
-                                        verificationState = uiState.verificationState,
-                                        isSwitchingLens = uiState.isSwitchingLens,
-                                        selectedVariableFocalMm = uiState.manualControls.selectedOpticalFocalLengthMm,
-                                        onSelectLens = { viewModel.selectPhysicalLens(it) },
-                                        onToggleDisplayMode = { viewModel.toggleLensDisplayMode() },
-                                        onVariableFocalChanged = { viewModel.updateVariableOpticalFocalLength(it) },
-                                        zoomStops = uiState.zoomStops,
-                                        currentZoomRatio = uiState.zoomRatio,
-                                        minZoomRatio = uiState.activeZoomRange.minZoom,
-                                        maxZoomRatio = uiState.activeZoomRange.maxZoom,
-                                        zoomMode = uiState.zoomMode,
-                                        activeZoomKind = uiState.activeZoomKind,
-                                        effectiveEquivalentFocalMm = uiState.effectiveEquivalentFocalMm,
-                                        isZoomDialExpanded = uiState.isZoomDialExpanded,
-                                        onSelectZoomStop = { viewModel.selectZoomStop(it) },
-                                        onZoomSliderChanged = { viewModel.selectZoomLevel(it, playFeedback = false) },
-                                        onToggleZoomDial = { viewModel.toggleZoomDialExpanded() },
-                                        isEmulatorDemoActive = uiState.isEmulatorLensDemoActive,
-                                        selectedEmulatorDemoLens = uiState.selectedEmulatorDemoLens,
-                                        onSelectEmulatorDemoLens = { viewModel.selectEmulatorDemoLens(it) },
-                                        modifier = Modifier
-                                            .align(Alignment.BottomCenter)
-                                            .padding(bottom = 8.dp, start = 8.dp, end = 8.dp)
-                                    )
-                                }
                             }
                         }
                     }
@@ -1774,7 +1770,45 @@ fun CameraScreen(
                         )
                     }
 
-                    Spacer(modifier = Modifier.height(6.dp))
+                    // Single shared Adaptive Optical-First Hybrid Zoom & Lens Selector:
+                    // sits cleanly BELOW the live photographic preview (zero overlap) and glides
+                    // smoothly upward when the Film Preset Carousel expands beneath it.
+                    if (hasCameraPermission &&
+                        uiState.cameraUnavailableError == null &&
+                        !fallbackToPreviewView &&
+                        (uiState.visibleOpticalLenses.isNotEmpty() || uiState.isEmulatorLensDemoActive)
+                    ) {
+                        OpticalLensSelectorBar(
+                            verifiedLenses = uiState.visibleOpticalLenses,
+                            activeLens = uiState.activePhysicalLens,
+                            displayMode = uiState.lensDisplayMode,
+                            verificationState = uiState.verificationState,
+                            isSwitchingLens = uiState.isSwitchingLens,
+                            selectedVariableFocalMm = uiState.manualControls.selectedOpticalFocalLengthMm,
+                            onSelectLens = { viewModel.selectPhysicalLens(it) },
+                            onToggleDisplayMode = { viewModel.toggleLensDisplayMode() },
+                            onVariableFocalChanged = { viewModel.updateVariableOpticalFocalLength(it) },
+                            zoomStops = uiState.zoomStops,
+                            currentZoomRatio = uiState.zoomRatio,
+                            minZoomRatio = uiState.activeZoomRange.minZoom,
+                            maxZoomRatio = uiState.activeZoomRange.maxZoom,
+                            zoomMode = uiState.zoomMode,
+                            activeZoomKind = uiState.activeZoomKind,
+                            effectiveEquivalentFocalMm = uiState.effectiveEquivalentFocalMm,
+                            isZoomDialExpanded = uiState.isZoomDialExpanded,
+                            onSelectZoomStop = { viewModel.selectZoomStop(it) },
+                            onZoomSliderChanged = { viewModel.selectZoomLevel(it, playFeedback = false) },
+                            onToggleZoomDial = { viewModel.toggleZoomDialExpanded() },
+                            isEmulatorDemoActive = uiState.isEmulatorLensDemoActive,
+                            selectedEmulatorDemoLens = uiState.selectedEmulatorDemoLens,
+                            onSelectEmulatorDemoLens = { viewModel.selectEmulatorDemoLens(it) },
+                            modifier = Modifier
+                                .padding(top = 6.dp)
+                                .testTag("camera_adaptive_zoom_bar")
+                        )
+                    }
+
+                    Spacer(modifier = Modifier.height(4.dp))
 
                     val carouselPresets = remember(
                         uiState.activePresetCategory,
@@ -1789,16 +1823,22 @@ fun CameraScreen(
                         )
                         if (filtered.isEmpty()) PresetRegistry.allPresets else filtered
                     }
-                    PresetThumbnailCarousel(
+                    CollapsibleFilmPresetDock(
+                        state = presetCarouselState,
                         presets = carouselPresets,
-                        selectedPresetId = uiState.selectedPresetId,
+                        selectedPreset = uiState.selectedPreset,
+                        activeCategory = uiState.activePresetCategory,
                         favoriteIds = userSettings.favoritePresetIds,
                         thumbnailCache = presetThumbnailCache,
-                        activeCategory = uiState.activePresetCategory,
+                        carouselListState = carouselListState,
+                        isLibraryOpen = showPresetBrowser,
+                        isDialogOpen = uiState.pendingStripDiscardAction != null,
+                        isCaptureOrCameraBusy = uiState.isCapturing ||
+                            uiState.isSwitchingLens ||
+                            uiState.isTimerCountingDown ||
+                            islandSession.isBusyWithCapture,
                         onSelectPreset = { viewModel.selectPreset(it) },
-                        onOpenBrowser = { showPresetBrowser = true },
-                        darkChassis = true,
-                        thumbSize = 50.dp
+                        onOpenBrowser = { showPresetBrowser = true }
                     )
 
                     Spacer(modifier = Modifier.height(4.dp))
@@ -2103,7 +2143,10 @@ fun CameraScreen(
                 onSearchQueryChange = { viewModel.updatePresetSearchQuery(it) },
                 onSelectPreset = { viewModel.selectPreset(it) },
                 onToggleFavorite = { viewModel.toggleFavoritePreset(it) },
-                onDismiss = { showPresetBrowser = false }
+                onDismiss = {
+                    showPresetBrowser = false
+                    presetCarouselState.recordUserInteraction()
+                }
             )
         }
 

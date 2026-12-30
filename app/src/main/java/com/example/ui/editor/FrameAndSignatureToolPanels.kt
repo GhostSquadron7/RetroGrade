@@ -158,7 +158,9 @@ fun FramesToolPanel(
             LazyRow(
                 state = categoryListState,
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
-                modifier = Modifier.weight(1f)
+                modifier = Modifier
+                    .weight(1f)
+                    .testTag("editor_frame_category_row")
             ) {
                 items(PrintFrameCategory.entries, key = { it.name }) { category ->
                     val selected = !showCustomizeControls && category == activeCategory
@@ -400,87 +402,94 @@ fun FramesToolPanel(
                     )
                 }
 
-                // 1. Border Colour Swatches + Custom RGB Picker
-                Text(
-                    text = stringResource(R.string.editor_frame_border_color),
-                    style = MaterialTheme.typography.labelMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.padding(horizontal = 16.dp)
-                )
-                LazyRow(
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    contentPadding = PaddingValues(horizontal = 16.dp),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .testTag("editor_frame_color_palette")
-                ) {
-                    // Frame default swatch
-                    item(key = "color_default") {
-                        val isDefaultSelected = frameCust.customBorderColorArgb == null
-                        BorderColorSwatch(
-                            label = "Auto",
-                            color = activeDef.defaultBorderComposeColor,
-                            selected = isDefaultSelected,
-                            onClick = { onSetCustomBorderColor(null) },
-                            testTag = "editor_frame_color_auto"
-                        )
-                    }
-                    items(FrameCustomizationState.CURATED_BORDER_COLORS, key = { it.first }) { (name, argb) ->
-                        val selected = frameCust.customBorderColorArgb == argb
-                        BorderColorSwatch(
-                            label = name.substringAfterLast(" "),
-                            color = Color(argb),
-                            selected = selected,
-                            onClick = { onSetCustomBorderColor(argb) },
-                            testTag = "editor_frame_color_${name.lowercase(Locale.US).replace(' ', '_')}"
-                        )
-                    }
-                    // Custom RGB picker trigger
-                    item(key = "color_custom_rgb") {
-                        Column(
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                            modifier = Modifier
-                                .minimumInteractiveComponentSize()
-                                .clip(RoundedCornerShape(10.dp))
-                                .clickable { showCustomColorDialog = true }
-                                .padding(horizontal = 4.dp, vertical = 2.dp)
-                                .testTag("editor_frame_color_custom_rgb")
-                        ) {
-                            Box(
-                                contentAlignment = Alignment.Center,
+                val locksBorderColor = activeDef.isFullBleedPoster ||
+                    activeDef.decorationStyle == com.example.frame.FrameDecorationStyle.POSTER_FILM_POSTER
+
+                // 1. Border Colour Swatches + Custom RGB Picker (hidden on full-bleed Magazine Cover & matte-black Film Poster)
+                if (!locksBorderColor) {
+                    Text(
+                        text = stringResource(R.string.editor_frame_border_color),
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(horizontal = 16.dp)
+                    )
+                    LazyRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        contentPadding = PaddingValues(horizontal = 16.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("editor_frame_color_palette")
+                    ) {
+                        // Frame default swatch
+                        item(key = "color_default") {
+                            val isDefaultSelected = frameCust.customBorderColorArgb == null
+                            BorderColorSwatch(
+                                label = "Auto",
+                                color = activeDef.defaultBorderComposeColor,
+                                selected = isDefaultSelected,
+                                onClick = { onSetCustomBorderColor(null) },
+                                testTag = "editor_frame_color_auto"
+                            )
+                        }
+                        items(FrameCustomizationState.CURATED_BORDER_COLORS, key = { it.first }) { (name, argb) ->
+                            val selected = frameCust.customBorderColorArgb == argb
+                            BorderColorSwatch(
+                                label = name.substringAfterLast(" "),
+                                color = Color(argb),
+                                selected = selected,
+                                onClick = { onSetCustomBorderColor(argb) },
+                                testTag = "editor_frame_color_${name.lowercase(Locale.US).replace(' ', '_')}"
+                            )
+                        }
+                        // Custom RGB picker trigger
+                        item(key = "color_custom_rgb") {
+                            Column(
+                                horizontalAlignment = Alignment.CenterHorizontally,
                                 modifier = Modifier
-                                    .size(34.dp)
-                                    .clip(CircleShape)
-                                    .background(MaterialTheme.colorScheme.surfaceContainerHigh)
-                                    .border(1.dp, TerracottaCoral, CircleShape)
+                                    .minimumInteractiveComponentSize()
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .clickable { showCustomColorDialog = true }
+                                    .padding(horizontal = 4.dp, vertical = 2.dp)
+                                    .testTag("editor_frame_color_custom_rgb")
                             ) {
-                                Icon(
-                                    imageVector = Icons.Default.ColorLens,
-                                    contentDescription = stringResource(R.string.editor_frame_custom_color),
-                                    tint = TerracottaCoral,
-                                    modifier = Modifier.size(18.dp)
+                                Box(
+                                    contentAlignment = Alignment.Center,
+                                    modifier = Modifier
+                                        .size(34.dp)
+                                        .clip(CircleShape)
+                                        .background(MaterialTheme.colorScheme.surfaceContainerHigh)
+                                        .border(1.dp, TerracottaCoral, CircleShape)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.ColorLens,
+                                        contentDescription = stringResource(R.string.editor_frame_custom_color),
+                                        tint = TerracottaCoral,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                }
+                                Spacer(modifier = Modifier.height(2.dp))
+                                Text(
+                                    text = "Custom",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurface
                                 )
                             }
-                            Spacer(modifier = Modifier.height(2.dp))
-                            Text(
-                                text = "Custom",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurface
-                            )
                         }
                     }
                 }
 
-                // 2. Border Thickness Slider
-                CompactFrameSlider(
-                    label = stringResource(R.string.editor_frame_thickness),
-                    valueText = "${(frameCust.borderThicknessScale * 100f).roundToInt()}%",
-                    value = frameCust.borderThicknessScale,
-                    range = FrameCustomizationState.MIN_THICKNESS_SCALE..FrameCustomizationState.MAX_THICKNESS_SCALE,
-                    onValueChange = onUpdateBorderThicknessLive,
-                    onValueChangeFinished = onFinishSliderDrag,
-                    testTag = "editor_frame_thickness_slider"
-                )
+                // 2. Border Thickness Slider (hidden on full-bleed posters with 0px border)
+                if (!activeDef.isFullBleedPoster) {
+                    CompactFrameSlider(
+                        label = stringResource(R.string.editor_frame_thickness),
+                        valueText = "${(frameCust.borderThicknessScale * 100f).roundToInt()}%",
+                        value = frameCust.borderThicknessScale,
+                        range = FrameCustomizationState.MIN_THICKNESS_SCALE..FrameCustomizationState.MAX_THICKNESS_SCALE,
+                        onValueChange = onUpdateBorderThicknessLive,
+                        onValueChangeFinished = onFinishSliderDrag,
+                        testTag = "editor_frame_thickness_slider"
+                    )
+                }
 
                 // 3. Corner Radius Slider
                 val cornerFraction = frameCust.effectiveCornerRadiusFraction()
@@ -494,67 +503,71 @@ fun FramesToolPanel(
                     testTag = "editor_frame_corner_slider"
                 )
 
-                // 4. Paper Texture Intensity Slider
-                val textureVal = frameCust.effectiveTextureIntensity()
-                CompactFrameSlider(
-                    label = stringResource(R.string.editor_frame_paper_texture),
-                    valueText = "${(textureVal * 100f).roundToInt()}%",
-                    value = textureVal,
-                    range = 0f..1f,
-                    onValueChange = onUpdateTextureIntensityLive,
-                    onValueChangeFinished = onFinishSliderDrag,
-                    testTag = "editor_frame_texture_slider"
-                )
-
-                // 5. Bottom Memory Area toggle & Handwritten Memory text field
-                val memoryAreaVisible = frameCust.effectiveShowMemoryArea(
-                    editState.format.frameConfig.memoryAreaSpec.supportsCaption
-                )
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 16.dp),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Icon(
-                            imageVector = Icons.Default.EditNote,
-                            contentDescription = null,
-                            tint = TerracottaCoral,
-                            modifier = Modifier.size(18.dp)
-                        )
-                        Spacer(modifier = Modifier.width(8.dp))
-                        Text(
-                            text = stringResource(R.string.editor_frame_memory_area),
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.onSurface
-                        )
-                    }
-                    Switch(
-                        checked = memoryAreaVisible,
-                        onCheckedChange = { onToggleMemoryArea() },
-                        colors = SwitchDefaults.colors(
-                            checkedThumbColor = Color.White,
-                            checkedTrackColor = TerracottaCoral
-                        ),
-                        modifier = Modifier.testTag("editor_frame_memory_area_switch")
+                // 4. Paper Texture Intensity Slider (hidden on full-bleed posters with no visible paper border)
+                if (!activeDef.isFullBleedPoster) {
+                    val textureVal = frameCust.effectiveTextureIntensity()
+                    CompactFrameSlider(
+                        label = stringResource(R.string.editor_frame_paper_texture),
+                        valueText = "${(textureVal * 100f).roundToInt()}%",
+                        value = textureVal,
+                        range = 0f..1f,
+                        onValueChange = onUpdateTextureIntensityLive,
+                        onValueChangeFinished = onFinishSliderDrag,
+                        testTag = "editor_frame_texture_slider"
                     )
                 }
 
-                if (memoryAreaVisible) {
-                    OutlinedTextField(
-                        value = editState.caption,
-                        onValueChange = onCaptionChange,
-                        singleLine = true,
-                        label = { Text(stringResource(R.string.editor_frame_memory_caption_label)) },
-                        placeholder = { Text("Summer in Kyoto, 1998") },
-                        shape = RoundedCornerShape(14.dp),
+                // 5. Bottom Memory Area toggle & Handwritten Memory text field (shown only for frames supporting a memory area)
+                if (activeDef.supportsMemoryArea) {
+                    val memoryAreaVisible = frameCust.effectiveShowMemoryArea(
+                        editState.format.frameConfig.memoryAreaSpec.supportsCaption
+                    )
+                    Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(horizontal = 16.dp)
-                            .testTag("editor_frame_memory_caption_input")
-                    )
+                            .padding(horizontal = 16.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Icon(
+                                imageVector = Icons.Default.EditNote,
+                                contentDescription = null,
+                                tint = TerracottaCoral,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text(
+                                text = stringResource(R.string.editor_frame_memory_area),
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                        }
+                        Switch(
+                            checked = memoryAreaVisible,
+                            onCheckedChange = { onToggleMemoryArea() },
+                            colors = SwitchDefaults.colors(
+                                checkedThumbColor = Color.White,
+                                checkedTrackColor = TerracottaCoral
+                            ),
+                            modifier = Modifier.testTag("editor_frame_memory_area_switch")
+                        )
+                    }
+
+                    if (memoryAreaVisible) {
+                        OutlinedTextField(
+                            value = editState.caption,
+                            onValueChange = onCaptionChange,
+                            singleLine = true,
+                            label = { Text(stringResource(R.string.editor_frame_memory_caption_label)) },
+                            placeholder = { Text("Summer in Kyoto, 1998") },
+                            shape = RoundedCornerShape(14.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 16.dp)
+                                .testTag("editor_frame_memory_caption_input")
+                        )
+                    }
                 }
 
                 // 6. Date stamp toggle & Restore Original White action
@@ -767,7 +780,9 @@ fun SignatureToolPanel(
         !editState.frameCustomization.addFrameToStandard
     val activeFrameDef = editState.frameCustomization.resolvedDefinition()
     val isSuppressedByBrandedPoster = !isStandardBorderless && activeFrameDef.hasBuiltInBrandMark
-    val signatureControlsEnabled = sig.enabled && !isSuppressedByBrandedPoster
+    val isCustomPosterSignature = !isStandardBorderless && activeFrameDef.usesCustomPosterSignature
+    val positionAndSizeEnabled = sig.enabled && !isSuppressedByBrandedPoster && !isCustomPosterSignature
+    val opacityControlEnabled = sig.enabled && !isSuppressedByBrandedPoster
 
     Column(
         modifier = Modifier
@@ -802,6 +817,8 @@ fun SignatureToolPanel(
                     Text(
                         text = if (isSuppressedByBrandedPoster) {
                             stringResource(R.string.editor_signature_poster_branded_note)
+                        } else if (isCustomPosterSignature && sig.enabled) {
+                            stringResource(R.string.editor_signature_film_poster_active_note)
                         } else if (sig.enabled) {
                             if (editState.format.isStrip) {
                                 stringResource(R.string.editor_signature_strip_active_note)
@@ -862,10 +879,10 @@ fun SignatureToolPanel(
             }
         }
 
-        // Position + Size controls (enabled when signature is active and not superseded by poster branding)
+        // Position + Size controls (fixed centered on Film Poster, suppressed on built-in masthead posters)
         Column(
             verticalArrangement = Arrangement.spacedBy(8.dp),
-            modifier = Modifier.alpha(if (signatureControlsEnabled) 1f else 0.48f)
+            modifier = Modifier.alpha(if (positionAndSizeEnabled) 1f else 0.48f)
         ) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -881,7 +898,7 @@ fun SignatureToolPanel(
                     SignaturePosition.entries.forEach { pos ->
                         FilterChip(
                             selected = sig.position == pos,
-                            enabled = signatureControlsEnabled,
+                            enabled = positionAndSizeEnabled,
                             onClick = { onSetPosition(pos) },
                             label = { Text(pos.shortLabel) },
                             colors = FilterChipDefaults.filterChipColors(
@@ -908,7 +925,7 @@ fun SignatureToolPanel(
                     SignatureSize.entries.forEach { sz ->
                         FilterChip(
                             selected = sig.size == sz,
-                            enabled = signatureControlsEnabled,
+                            enabled = positionAndSizeEnabled,
                             onClick = { onSetSize(sz) },
                             label = { Text(sz.displayName) },
                             colors = FilterChipDefaults.filterChipColors(
@@ -920,43 +937,47 @@ fun SignatureToolPanel(
                     }
                 }
             }
+        }
 
-            // Opacity Slider
-            Column(modifier = Modifier.fillMaxWidth()) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text(
-                        text = stringResource(R.string.editor_signature_opacity),
-                        style = MaterialTheme.typography.labelMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                    Text(
-                        text = "${(sig.clampedOpacity * 100f).roundToInt()}%",
-                        fontFamily = JetBrainsMonoFamily,
-                        fontSize = 11.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        color = if (signatureControlsEnabled) TerracottaCoral else MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                }
-                Slider(
-                    value = sig.clampedOpacity,
-                    enabled = signatureControlsEnabled,
-                    onValueChange = onUpdateOpacityLive,
-                    onValueChangeFinished = onFinishOpacityDrag,
-                    valueRange = SignatureWatermarkConfig.MIN_OPACITY..SignatureWatermarkConfig.MAX_OPACITY,
-                    colors = SliderDefaults.colors(
-                        thumbColor = TerracottaCoral,
-                        activeTrackColor = TerracottaCoral,
-                        inactiveTrackColor = MaterialTheme.colorScheme.outlineVariant
-                    ),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .testTag("editor_sig_opacity_slider")
+        // Opacity Slider (active on Film Poster centered signature as well as standard frames)
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .alpha(if (opacityControlEnabled) 1f else 0.48f)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = stringResource(R.string.editor_signature_opacity),
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                Text(
+                    text = "${(sig.clampedOpacity * 100f).roundToInt()}%",
+                    fontFamily = JetBrainsMonoFamily,
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = if (opacityControlEnabled) TerracottaCoral else MaterialTheme.colorScheme.onSurfaceVariant
                 )
             }
+            Slider(
+                value = sig.clampedOpacity,
+                enabled = opacityControlEnabled,
+                onValueChange = onUpdateOpacityLive,
+                onValueChangeFinished = onFinishOpacityDrag,
+                valueRange = SignatureWatermarkConfig.MIN_OPACITY..SignatureWatermarkConfig.MAX_OPACITY,
+                colors = SliderDefaults.colors(
+                    thumbColor = TerracottaCoral,
+                    activeTrackColor = TerracottaCoral,
+                    inactiveTrackColor = MaterialTheme.colorScheme.outlineVariant
+                ),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("editor_sig_opacity_slider")
+            )
         }
 
         if (sig != SignatureWatermarkConfig.DEFAULT) {

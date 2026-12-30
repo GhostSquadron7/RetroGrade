@@ -123,6 +123,27 @@ class PrintFrameRenderer(private val context: Context) {
             )
         }
 
+        if (def.isFullBleedPoster) {
+            val gapPx = if (panelCount > 1) {
+                (photoWidth * 0.03f).roundToInt().coerceAtLeast(4)
+            } else 0
+            val totalW = photoWidth
+            val totalH = photoHeight * panelCount + gapPx * max(0, panelCount - 1)
+            val cornerRadiusPx = (min(totalW, totalH) * frameCust.effectiveCornerRadiusFraction())
+                .coerceIn(0f, min(totalW, totalH) * 0.08f)
+            return ResolvedPrintFrameMetrics(
+                hasBorder = true,
+                sideBorderPx = 0,
+                topBorderPx = 0,
+                bottomBorderPx = 0,
+                gapPx = gapPx,
+                cornerRadiusPx = cornerRadiusPx,
+                totalWidthPx = totalW,
+                totalHeightPx = totalH,
+                showMemoryArea = false
+            )
+        }
+
         val thickness = frameCust.borderThicknessScale.coerceIn(
             FrameCustomizationState.MIN_THICKNESS_SCALE,
             FrameCustomizationState.MAX_THICKNESS_SCALE
@@ -173,7 +194,11 @@ class PrintFrameRenderer(private val context: Context) {
             .coerceAtLeast(max(8, (refDim * 0.025f).roundToInt()))
 
         // Ensure enough breathing room at the bottom when an extra Signature watermark is drawn
-        val minBottomForSignature = if (editState.signatureWatermark.enabled && !def.hasBuiltInBrandMark) {
+        val minBottomForSignature = if (
+            editState.signatureWatermark.enabled &&
+            !def.hasBuiltInBrandMark &&
+            !def.usesCustomPosterSignature
+        ) {
             (refDim * 0.11f).roundToInt().coerceAtLeast(24)
         } else {
             max(10, (refDim * 0.03f).roundToInt())
@@ -324,6 +349,7 @@ class PrintFrameRenderer(private val context: Context) {
         photoRects: List<RectF>,
         editState: PhotoEditState,
         timestampMs: Long = System.currentTimeMillis(),
+        drawForegroundAccents: Boolean = true,
         drawPhotos: () -> Unit = {}
     ) {
         val totalW = metrics.totalWidthPx.toFloat()
@@ -383,65 +409,76 @@ class PrintFrameRenderer(private val context: Context) {
             }
 
             // 4. Recessed photo window wells + actual photo bitmaps
-            val isDarkBorder = FrameCustomizationState.isDarkColor(borderColor)
-            val shadowPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                color = if (isDarkBorder) Color.argb(72, 0, 0, 0) else Color.argb(36, 20, 16, 12)
-            }
-            val innerLipPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                color = if (isDarkBorder) Color.argb(46, 255, 255, 255) else Color.argb(34, 0, 0, 0)
-                style = Paint.Style.STROKE
-                strokeWidth = max(1.5f, totalW * 0.0025f)
-            }
-            val innerCorner = if (
-                def.decorationStyle == FrameDecorationStyle.FILM_SPROCKETS ||
-                def.decorationStyle == FrameDecorationStyle.POSTER_FILM_STRIP
-            ) {
-                min(totalW, totalH) * 0.008f
+            if (def.isFullBleedPoster) {
+                drawPhotos()
             } else {
-                0f
-            }
-            for (rect in photoRects) {
-                drawRoundRect(
-                    RectF(rect.left - 1.5f, rect.top - 1.5f, rect.right + 1.5f, rect.bottom + 1.5f),
-                    innerCorner,
-                    innerCorner,
-                    shadowPaint
-                )
+                val isDarkBorder = FrameCustomizationState.isDarkColor(borderColor)
+                val shadowPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                    color = if (isDarkBorder) Color.argb(72, 0, 0, 0) else Color.argb(36, 20, 16, 12)
+                }
+                val innerLipPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                    color = if (isDarkBorder) Color.argb(46, 255, 255, 255) else Color.argb(34, 0, 0, 0)
+                    style = Paint.Style.STROKE
+                    strokeWidth = max(1.5f, totalW * 0.0025f)
+                }
+                val innerCorner = if (
+                    def.decorationStyle == FrameDecorationStyle.FILM_SPROCKETS ||
+                    def.decorationStyle == FrameDecorationStyle.POSTER_FILM_STRIP
+                ) {
+                    min(totalW, totalH) * 0.008f
+                } else {
+                    0f
+                }
+                for (rect in photoRects) {
+                    drawRoundRect(
+                        RectF(rect.left - 1.5f, rect.top - 1.5f, rect.right + 1.5f, rect.bottom + 1.5f),
+                        innerCorner,
+                        innerCorner,
+                        shadowPaint
+                    )
+                }
+
+                drawPhotos()
+
+                if (def.decorationStyle != FrameDecorationStyle.POSTER_FILM_POSTER) {
+                    for (rect in photoRects) {
+                        drawRoundRect(rect, innerCorner, innerCorner, innerLipPaint)
+                    }
+                }
             }
 
-            drawPhotos()
-
-            for (rect in photoRects) {
-                drawRoundRect(rect, innerCorner, innerCorner, innerLipPaint)
-            }
-
-            // 4b. Foreground poster accents that sit above the photo corners (e.g., Scrapbook masking tape)
-            if (handledAsPoster) {
+            // 4b. Foreground poster accents that sit above the photo (Magazine Cover overlays, Film Poster edge glow, Scrapbook tape)
+            if (handledAsPoster && drawForegroundAccents) {
                 posterRenderer.drawPosterForegroundAccents(
                     canvas = this,
                     metrics = metrics,
                     photoRects = photoRects,
-                    decorationStyle = def.decorationStyle
+                    decorationStyle = def.decorationStyle,
+                    editState = editState
                 )
             }
 
-            // 5. Outer subtle print edge hairline
-            val outerStrokeWidth = if (def.decorationStyle == FrameDecorationStyle.MODERN_OUTLINE) {
-                max(2f, totalW * 0.0045f)
-            } else {
-                max(1.5f, totalW * 0.0025f)
-            }
-            val borderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                color = strokeColor
-                style = Paint.Style.STROKE
-                strokeWidth = outerStrokeWidth
-            }
-            val halfStroke = outerStrokeWidth / 2f
-            val strokeRect = RectF(halfStroke, halfStroke, totalW - halfStroke, totalH - halfStroke)
-            if (metrics.cornerRadiusPx > 0.5f) {
-                drawRoundRect(strokeRect, metrics.cornerRadiusPx, metrics.cornerRadiusPx, borderPaint)
-            } else {
-                drawRect(strokeRect, borderPaint)
+            // 5. Outer subtle print edge hairline (omitted on full-bleed Magazine Cover & matte-edge Film Poster)
+            val skipOuterStroke = def.isFullBleedPoster ||
+                def.decorationStyle == FrameDecorationStyle.POSTER_FILM_POSTER
+            if (!skipOuterStroke && Color.alpha(strokeColor) > 0) {
+                val outerStrokeWidth = if (def.decorationStyle == FrameDecorationStyle.MODERN_OUTLINE) {
+                    max(2f, totalW * 0.0045f)
+                } else {
+                    max(1.5f, totalW * 0.0025f)
+                }
+                val borderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                    color = strokeColor
+                    style = Paint.Style.STROKE
+                    strokeWidth = outerStrokeWidth
+                }
+                val halfStroke = outerStrokeWidth / 2f
+                val strokeRect = RectF(halfStroke, halfStroke, totalW - halfStroke, totalH - halfStroke)
+                if (metrics.cornerRadiusPx > 0.5f) {
+                    drawRoundRect(strokeRect, metrics.cornerRadiusPx, metrics.cornerRadiusPx, borderPaint)
+                } else {
+                    drawRect(strokeRect, borderPaint)
+                }
             }
 
             // 6. Bottom memory area: handwritten caption + optional RetroGrade Signature (guaranteed non-overlapping)
@@ -460,8 +497,10 @@ class PrintFrameRenderer(private val context: Context) {
                 else -> ""
             }
 
-            // Avoid duplicate branding on poster templates that already include a built-in RetroGrade wordmark
-            val shouldDrawExtraSignature = signature.enabled && !def.hasBuiltInBrandMark
+            // Avoid duplicate branding on poster templates that include a built-in brand mark or custom-placed signature
+            val shouldDrawExtraSignature = signature.enabled &&
+                !def.hasBuiltInBrandMark &&
+                !def.usesCustomPosterSignature
 
             // Reserve dedicated bottom band for signature so caption & signature NEVER collide
             val signatureBandHeight = if (shouldDrawExtraSignature) {
@@ -533,12 +572,26 @@ class PrintFrameRenderer(private val context: Context) {
     ) {
         val def = editState.frameCustomization.resolvedDefinition()
         if (!def.isPosterTemplate) return
-        posterRenderer.drawPosterForegroundAccents(
-            canvas = canvas,
-            metrics = metrics,
-            photoRects = photoRects,
-            decorationStyle = def.decorationStyle
-        )
+        val drawAccents: Canvas.() -> Unit = {
+            posterRenderer.drawPosterForegroundAccents(
+                canvas = this,
+                metrics = metrics,
+                photoRects = photoRects,
+                decorationStyle = def.decorationStyle,
+                editState = editState
+            )
+        }
+        if (metrics.cornerRadiusPx > 0.5f) {
+            val outerRect = RectF(0f, 0f, metrics.totalWidthPx.toFloat(), metrics.totalHeightPx.toFloat())
+            val clipPath = Path().apply {
+                addRoundRect(outerRect, metrics.cornerRadiusPx, metrics.cornerRadiusPx, Path.Direction.CW)
+            }
+            canvas.withClip(clipPath) {
+                drawAccents()
+            }
+        } else {
+            canvas.drawAccents()
+        }
     }
 
     /**

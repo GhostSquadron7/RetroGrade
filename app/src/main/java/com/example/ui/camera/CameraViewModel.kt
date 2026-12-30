@@ -387,10 +387,11 @@ class CameraViewModel(
                     } else {
                         PresetRegistry.findById(state.selectedPresetId)
                     }
-                    val nextPreferredId = if (BuildConfig.DEBUG && userSettings.cameraTestingModeEnabled) {
+                    val isEmulatorProfile = state.hardwareProfile?.isEmulator == true
+                    val nextPreferredId = if (BuildConfig.DEBUG && isEmulatorProfile && userSettings.cameraTestingModeEnabled) {
                         userSettings.selectedTestCameraId
-                    } else if (BuildConfig.DEBUG && !userSettings.cameraTestingModeEnabled && state.preferredCameraId != null) {
-                        // Return to normal camera selection when testing mode is disabled
+                    } else if (BuildConfig.DEBUG && (!isEmulatorProfile || !userSettings.cameraTestingModeEnabled) && state.preferredCameraId != null) {
+                        // Return to normal camera selection on physical devices or when testing mode is disabled
                         null
                     } else {
                         state.preferredCameraId
@@ -1596,8 +1597,8 @@ class CameraViewModel(
             val restricted = state.restrictedLensIds
             val validAll = profile.allLenses.filter { it.isVerifiedForSelector && it.id !in restricted }
 
-            // Respect debug Camera Testing Mode preferred camera ID when active
-            val testCameraId = if (BuildConfig.DEBUG && settings.value.cameraTestingModeEnabled) {
+            // Respect debug Camera Testing Mode preferred camera ID strictly inside emulator environments
+            val testCameraId = if (BuildConfig.DEBUG && profile.isEmulator && settings.value.cameraTestingModeEnabled) {
                 settings.value.selectedTestCameraId
             } else {
                 null

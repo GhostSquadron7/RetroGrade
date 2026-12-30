@@ -302,6 +302,7 @@ fun EditorCanvasPreview(
                                 photoRects = photoRects,
                                 editState = effectiveEditState,
                                 timestampMs = photoTimestampMs,
+                                drawForegroundAccents = false,
                                 drawPhotos = {}
                             )
                         }
@@ -429,6 +430,7 @@ fun EditorCanvasPreview(
                                 }
                             }
                         } else {
+                            val isFullBleed = effectiveEditState.frameCustomization.resolvedDefinition().isFullBleedPoster
                             InteractivePhotoSurface(
                                 imageBitmap = activeDisplayBitmap,
                                 isComparingOriginal = isComparingOriginal,
@@ -447,7 +449,8 @@ fun EditorCanvasPreview(
                                 onAppendStroke = onAppendStroke,
                                 onFinishStroke = onFinishStroke,
                                 onOverlayDragStart = onOverlayDragStart,
-                                fillContainer = true
+                                fillContainer = true,
+                                clipInnerCorner = !isFullBleed
                             )
                         }
                     }
@@ -514,7 +517,8 @@ private fun InteractivePhotoSurface(
     onAppendStroke: (NormalizedPoint) -> Unit,
     onFinishStroke: () -> Unit,
     onOverlayDragStart: () -> Unit,
-    fillContainer: Boolean = false
+    fillContainer: Boolean = false,
+    clipInnerCorner: Boolean = true
 ) {
     var boxSize by remember { mutableStateOf(IntSize.Zero) }
     val isDrawMode = activeTab == EditorTab.DRAW
@@ -522,7 +526,7 @@ private fun InteractivePhotoSurface(
 
     Box(
         modifier = (if (fillContainer) Modifier.fillMaxSize() else Modifier.fillMaxWidth().aspectRatio(aspectRatio))
-            .clip(RoundedCornerShape(2.dp))
+            .then(if (clipInnerCorner) Modifier.clip(RoundedCornerShape(2.dp)) else Modifier)
             .background(Color(0xFF1D1A18))
             .onSizeChanged { boxSize = it }
             .pointerInput(isDrawMode) {

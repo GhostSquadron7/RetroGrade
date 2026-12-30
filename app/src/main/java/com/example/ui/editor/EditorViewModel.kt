@@ -46,6 +46,7 @@ import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import java.util.Locale
+import java.util.concurrent.atomic.AtomicBoolean
 
 enum class EditorTab(val label: String) {
     FILTERS("Presets"),
@@ -121,6 +122,7 @@ class EditorViewModel(
     private val undoStack = ArrayDeque<PhotoEditState>()
     private val redoStack = ArrayDeque<PhotoEditState>()
     private var renderJob: Job? = null
+    private val saveInFlight = AtomicBoolean(false)
 
     init {
         loadPhoto()
@@ -538,6 +540,10 @@ class EditorViewModel(
     }
 
     fun setCustomBorderColor(colorArgb: Int?) {
+        val activeDef = _uiState.value.editState.frameCustomization.resolvedDefinition()
+        if (activeDef.isFullBleedPoster || activeDef.decorationStyle == com.example.frame.FrameDecorationStyle.POSTER_FILM_POSTER) {
+            return
+        }
         soundAndHaptics.playButtonTap()
         commitEdit(rerenderBitmap = false) { state ->
             state.copy(
@@ -580,6 +586,8 @@ class EditorViewModel(
     }
 
     fun toggleMemoryArea() {
+        val activeDef = _uiState.value.editState.frameCustomization.resolvedDefinition()
+        if (!activeDef.supportsMemoryArea) return
         soundAndHaptics.playButtonTap()
         commitEdit(rerenderBitmap = false) { state ->
             val currentShown = state.frameCustomization.effectiveShowMemoryArea(
@@ -901,14 +909,19 @@ class EditorViewModel(
     }
 
     fun saveEdits(onSaved: () -> Unit) {
-        if (_uiState.value.isSaving) return
+        if (!saveInFlight.compareAndSet(false, true)) return
+        val snapshotEditState = _uiState.value.editState
+        _uiState.update { it.copy(isSaving = true, errorMessage = null) }
         viewModelScope.launch {
-            _uiState.update { it.copy(isSaving = true, errorMessage = null) }
-            val result = photoRepository.saveEditedPhoto(
-                photoId = photoId,
-                editState = _uiState.value.editState
-            )
-            _uiState.update { it.copy(isSaving = false) }
+            val result = try {
+                photoRepository.saveEditedPhoto(
+                    photoId = photoId,
+                    editState = snapshotEditState
+                )
+            } finally {
+                saveInFlight.set(false)
+                _uiState.update { it.copy(isSaving = false) }
+            }
             result.onSuccess {
                 soundAndHaptics.playDevelopComplete()
                 onSaved()

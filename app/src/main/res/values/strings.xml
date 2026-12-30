@@ -42,6 +42,7 @@
     <!-- Editor -->
     <string name="editor_title">Photo Studio</string>
     <string name="editor_save">Save</string>
+    <string name="editor_save_edits_cd">Save edits</string>
     <string name="editor_undo_cd">Undo</string>
     <string name="editor_redo_cd">Redo</string>
     <string name="editor_reset">Reset</string>
@@ -114,6 +115,7 @@
     <string name="editor_signature_strip_active_note">Appears once in the bottom border of the 3-photo strip</string>
     <string name="editor_signature_borderless_active_note">Subtle corner mark on borderless photo</string>
     <string name="editor_signature_poster_branded_note">This poster already features built-in RetroGrade branding (no duplicate watermark)</string>
+    <string name="editor_signature_film_poster_active_note">Displayed centred beneath Memories — toggle off to remove</string>
     <string name="editor_signature_add_border_hint">Prefer inside a print border? Add Frame Border</string>
     <string name="editor_signature_position">Position</string>
     <string name="editor_signature_size">Size</string>
@@ -123,6 +125,12 @@
     <string name="editor_poster_reset_text">Reset Text</string>
     <string name="editor_poster_postcard_hint">Updates \"Greetings from …\" and the postage stamp live</string>
     <string name="editor_poster_art_print_hint">Replaces \"ITALIAN SUMMER\" in the archival serif headline</string>
+
+    <!-- Smart Collapsible Film Preset Carousel -->
+    <string name="camera_film_presets_pill_label">Film Presets · %1$d</string>
+    <string name="camera_film_presets_expand_cd">Show film presets carousel</string>
+    <string name="camera_film_presets_collapse_cd">Hide film presets carousel</string>
+    <string name="camera_film_presets_hide">Hide</string>
 
     <!-- Settings Developer Credit -->
     <string name="settings_developer_signature_prefix">"Made with "</string>

@@ -25,6 +25,7 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
@@ -100,10 +101,10 @@ fun PresetThumbnailCarousel(
     sourceKey: String = "camera_default",
     sourceBitmap: Bitmap? = null,
     darkChassis: Boolean = true,
-    thumbSize: Dp = 54.dp
+    thumbSize: Dp = 54.dp,
+    listState: LazyListState = rememberLazyListState(),
+    onUserInteraction: () -> Unit = {}
 ) {
-    val listState = rememberLazyListState()
-
     // Ensure Natural / Original is always quickly reachable at the front of the carousel
     val displayPresets = remember(presets) {
         if (presets.any { it.isNatural }) {
@@ -136,7 +137,10 @@ fun PresetThumbnailCarousel(
                 totalCount = PresetRegistry.allPresets.size,
                 thumbSize = thumbSize,
                 darkChassis = darkChassis,
-                onClick = onOpenBrowser
+                onClick = {
+                    onUserInteraction()
+                    onOpenBrowser()
+                }
             )
         }
 
@@ -150,7 +154,10 @@ fun PresetThumbnailCarousel(
                 sourceBitmap = sourceBitmap,
                 thumbSize = thumbSize,
                 darkChassis = darkChassis,
-                onClick = { onSelectPreset(preset) }
+                onClick = {
+                    onUserInteraction()
+                    onSelectPreset(preset)
+                }
             )
         }
     }

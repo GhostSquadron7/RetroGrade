@@ -39,9 +39,10 @@ class FrameThumbnailCache(
             cache.get(cacheKey)?.takeIf { !it.isRecycled }?.let { return@withContext it }
 
             val thumbPhotoW = 84
-            val thumbPhotoH = when (effectiveFormat) {
-                PhotoFormat.MINI_POLAROID -> 108
-                PhotoFormat.VERTICAL_STRIP -> 68
+            val thumbPhotoH = when {
+                definition.isFullBleedPoster -> 106
+                effectiveFormat == PhotoFormat.MINI_POLAROID -> 108
+                effectiveFormat == PhotoFormat.VERTICAL_STRIP -> 68
                 else -> 84
             }
             val scaledPhoto = src.scale(thumbPhotoW, thumbPhotoH)
@@ -50,7 +51,11 @@ class FrameThumbnailCache(
                     format = if (effectiveFormat == PhotoFormat.VERTICAL_STRIP) PhotoFormat.SQUARE_INSTANT else effectiveFormat,
                     frameStyle = definition.legacyFrameStyle,
                     frameCustomization = FrameCustomizationState(frameId = definition.id),
-                    signatureWatermark = SignatureWatermarkConfig.DISABLED,
+                    signatureWatermark = if (definition.usesCustomPosterSignature) {
+                        SignatureWatermarkConfig.DEFAULT
+                    } else {
+                        SignatureWatermarkConfig.DISABLED
+                    },
                     caption = "",
                     showDateStamp = false
                 )

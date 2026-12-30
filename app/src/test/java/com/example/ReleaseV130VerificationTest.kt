@@ -134,36 +134,36 @@ class ReleaseV130VerificationTest {
     )
 
     @Test
-    fun versionIdentityMatchesV132ReleaseMetadata() {
-        assertEquals("1.3.2", BuildConfig.VERSION_NAME)
-        assertEquals(6, BuildConfig.VERSION_CODE)
+    fun versionIdentityMatchesV133ReleaseMetadata() {
+        assertEquals("1.3.3", BuildConfig.VERSION_NAME)
+        assertEquals(7, BuildConfig.VERSION_CODE)
         assertEquals("com.aistudio.snapora.vxkrmp", BuildConfig.APPLICATION_ID)
         assertEquals("https://github.com/GhostSquadron7/RetroGrade/releases", UpdateConstants.RELEASES_URL)
         assertTrue(
-            "Remote v1.3.2 (code 6) must be detected as newer than installed v1.3.1 (code 5)",
+            "Remote v1.3.3 (code 7) must be detected as newer than installed v1.3.2 (code 6)",
             VersionComparator.isUpdateAvailable(
-                installedVersionName = "1.3.1",
-                installedVersionCode = 5L,
+                installedVersionName = "1.3.2",
+                installedVersionCode = 6L,
                 remoteVersionName = BuildConfig.VERSION_NAME,
                 remoteVersionCode = BuildConfig.VERSION_CODE.toLong()
             )
         )
         assertFalse(
-            "Installed v1.3.2 (code 6) must be UpToDate against remote v1.3.2 (code 6)",
-            VersionComparator.isUpdateAvailable(
-                installedVersionName = BuildConfig.VERSION_NAME,
-                installedVersionCode = BuildConfig.VERSION_CODE.toLong(),
-                remoteVersionName = "1.3.2",
-                remoteVersionCode = 6L
-            )
-        )
-        assertTrue(
-            "Remote v1.3.3 (code 7) must be detected as newer than v1.3.2 (code 6)",
+            "Installed v1.3.3 (code 7) must be UpToDate against remote v1.3.3 (code 7)",
             VersionComparator.isUpdateAvailable(
                 installedVersionName = BuildConfig.VERSION_NAME,
                 installedVersionCode = BuildConfig.VERSION_CODE.toLong(),
                 remoteVersionName = "1.3.3",
                 remoteVersionCode = 7L
+            )
+        )
+        assertTrue(
+            "Remote v1.3.4 (code 8) must be detected as newer than v1.3.3 (code 7)",
+            VersionComparator.isUpdateAvailable(
+                installedVersionName = BuildConfig.VERSION_NAME,
+                installedVersionCode = BuildConfig.VERSION_CODE.toLong(),
+                remoteVersionName = "1.3.4",
+                remoteVersionCode = 8L
             )
         )
     }
@@ -177,12 +177,12 @@ class ReleaseV130VerificationTest {
                 PrintFrameRegistry.POSTER_MAGAZINE_COVER_ID,
                 PrintFrameRegistry.POSTER_FILM_STRIP_ID,
                 PrintFrameRegistry.POSTER_ART_PRINT_ID,
-                PrintFrameRegistry.POSTER_FILM_POSTER_ID,
                 PrintFrameRegistry.POSTER_VINTAGE_CINEMA_ID
             )
             val unbrandedPosterIds = listOf(
                 PrintFrameRegistry.POSTER_POLAROID_STACK_ID,
                 PrintFrameRegistry.POSTER_POSTCARD_ID,
+                PrintFrameRegistry.POSTER_FILM_POSTER_ID,
                 PrintFrameRegistry.POSTER_SCRAPBOOK_ID
             )
 

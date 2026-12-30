@@ -124,7 +124,9 @@ data class PrintFrameDefinition(
     val exportMaxDimensionPx: Int = 2400,
     val legacyFrameStyle: PolaroidFrameStyle = PolaroidFrameStyle.CLASSIC_WHITE,
     val editableTextSlots: List<FrameEditableTextSlot> = emptyList(),
-    val hasBuiltInBrandMark: Boolean = false
+    val hasBuiltInBrandMark: Boolean = false,
+    val isFullBleedPoster: Boolean = false,
+    val usesCustomPosterSignature: Boolean = false
 ) {
     val defaultBorderComposeColor: Color get() = Color(defaultBorderColorArgb)
     val defaultStrokeComposeColor: Color get() = Color(defaultStrokeColorArgb)
@@ -158,15 +160,29 @@ data class FrameCustomizationState(
             current != null && current != slot.defaultText
         }
 
-    fun effectiveBorderColorArgb(): Int = customBorderColorArgb ?: resolvedDefinition().defaultBorderColorArgb
+    fun effectiveBorderColorArgb(): Int {
+        val def = resolvedDefinition()
+        if (def.isFullBleedPoster || def.decorationStyle == FrameDecorationStyle.POSTER_FILM_POSTER) {
+            return def.defaultBorderColorArgb
+        }
+        return customBorderColorArgb ?: def.defaultBorderColorArgb
+    }
 
     fun effectiveStrokeColorArgb(): Int {
-        val custom = customBorderColorArgb ?: return resolvedDefinition().defaultStrokeColorArgb
+        val def = resolvedDefinition()
+        if (def.isFullBleedPoster || def.decorationStyle == FrameDecorationStyle.POSTER_FILM_POSTER) {
+            return def.defaultStrokeColorArgb
+        }
+        val custom = customBorderColorArgb ?: return def.defaultStrokeColorArgb
         return deriveStrokeColor(custom)
     }
 
     fun effectiveInkColorArgb(): Int {
-        val custom = customBorderColorArgb ?: return resolvedDefinition().defaultInkColorArgb
+        val def = resolvedDefinition()
+        if (def.isFullBleedPoster || def.decorationStyle == FrameDecorationStyle.POSTER_FILM_POSTER) {
+            return def.defaultInkColorArgb
+        }
+        val custom = customBorderColorArgb ?: return def.defaultInkColorArgb
         return deriveContrastingInkColor(custom)
     }
 

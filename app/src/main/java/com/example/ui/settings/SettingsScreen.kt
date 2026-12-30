@@ -483,29 +483,6 @@ fun SettingsScreen(
                 }
             }
 
-            // Development-Only Camera Testing Mode (completely omitted in production release builds)
-            if (BuildConfig.DEBUG) {
-                CameraTestingModeSection(
-                    settings = settings,
-                    onToggleTestingMode = { enabled ->
-                        soundAndHaptics.playButtonTap()
-                        scope.launch { settingsRepository.setCameraTestingModeEnabled(enabled) }
-                    },
-                    onSelectCameraId = { cameraId ->
-                        soundAndHaptics.playButtonTap()
-                        scope.launch { settingsRepository.setSelectedTestCameraId(cameraId) }
-                    },
-                    onResetToNormalCamera = {
-                        soundAndHaptics.playButtonTap()
-                        scope.launch { settingsRepository.setCameraTestingModeEnabled(false) }
-                    },
-                    onToggleEmulatorLensDemo = { enabled ->
-                        soundAndHaptics.playButtonTap()
-                        scope.launch { settingsRepository.setEmulatorLensDemoEnabled(enabled) }
-                    }
-                )
-            }
-
             // Privacy & About Section
             SettingsSectionCard(title = "PRIVACY & ABOUT") {
                 Row(

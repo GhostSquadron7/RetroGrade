@@ -4,8 +4,189 @@ import androidx.compose.runtime.Immutable
 import kotlin.math.abs
 
 /**
+ * Spatially varying Adobe Camera Raw Circular Gradient (`Mask/CircularGradient`) light-leak
+ * hotspot mask defined in normalized upright image-space coordinates `[0..1] × [0..1]`.
+ * Bounds may extend outside `[0..1]` to represent off-frame light sources leaking from an edge.
+ */
+@Immutable
+data class LightLeakRadialMask(
+    val active: Boolean = false,
+    val top: Float = 0f,
+    val left: Float = 0f,
+    val bottom: Float = 0f,
+    val right: Float = 0f,
+    val angleDegrees: Float = 0f,
+    val midpoint: Float = 50f,
+    val roundness: Float = 0f,
+    val feather: Float = 85f,
+    val inverted: Boolean = false,
+    val maskValue: Float = 1f,
+    val toningHueDeg: Float = 35f,
+    val toningSaturation: Float = 0f,
+    val localExposure: Float = 0f,
+    val localTemperature: Float = 0f,
+    val localTint: Float = 0f,
+    val correctionAmount: Float = 1f
+) {
+    val effectiveStrength: Float
+        get() = if (!active) 0f else (maskValue * correctionAmount).coerceIn(0f, 2f)
+
+    val isEffectivelyActive: Boolean
+        get() = effectiveStrength > 0.001f && (
+            toningSaturation > 0.001f ||
+                abs(localExposure) > 0.001f ||
+                abs(localTemperature) > 0.001f ||
+                abs(localTint) > 0.001f
+            )
+
+    /**
+     * Horizontally mirrors normalized mask geometry across the vertical center axis `x = 0.5`
+     * while preserving all optical toning, exposure, temperature, tint, and feather settings.
+     */
+    fun mirrorHorizontally(): LightLeakRadialMask = copy(
+        left = 1f - right,
+        right = 1f - left,
+        angleDegrees = -angleDegrees
+    )
+
+    fun scaledBy(intensity: Float): LightLeakRadialMask {
+        val t = intensity.coerceIn(0f, 1f)
+        if (!active || t <= 0.0001f) return NONE
+        return copy(correctionAmount = correctionAmount * t)
+    }
+
+    companion object {
+        val NONE = LightLeakRadialMask(active = false, correctionAmount = 0f)
+
+        fun lerp(a: LightLeakRadialMask, b: LightLeakRadialMask, fraction: Float): LightLeakRadialMask {
+            val t = fraction.coerceIn(0f, 1f)
+            val aActive = a.isEffectivelyActive
+            val bActive = b.isEffectivelyActive
+            if (!aActive && !bActive) return NONE
+            if (!aActive && bActive) {
+                return if (t <= 0.0001f) NONE else b.copy(correctionAmount = b.correctionAmount * t)
+            }
+            if (aActive && !bActive) {
+                val inv = 1f - t
+                return if (inv <= 0.0001f) NONE else a.copy(correctionAmount = a.correctionAmount * inv)
+            }
+            fun mix(x: Float, y: Float): Float = x + (y - x) * t
+            return LightLeakRadialMask(
+                active = true,
+                top = mix(a.top, b.top),
+                left = mix(a.left, b.left),
+                bottom = mix(a.bottom, b.bottom),
+                right = mix(a.right, b.right),
+                angleDegrees = mix(a.angleDegrees, b.angleDegrees),
+                midpoint = mix(a.midpoint, b.midpoint),
+                roundness = mix(a.roundness, b.roundness),
+                feather = mix(a.feather, b.feather),
+                inverted = if (t < 0.5f) a.inverted else b.inverted,
+                maskValue = mix(a.maskValue, b.maskValue),
+                toningHueDeg = lerpHueDegrees(a.toningHueDeg, b.toningHueDeg, t),
+                toningSaturation = mix(a.toningSaturation, b.toningSaturation),
+                localExposure = mix(a.localExposure, b.localExposure),
+                localTemperature = mix(a.localTemperature, b.localTemperature),
+                localTint = mix(a.localTint, b.localTint),
+                correctionAmount = mix(a.correctionAmount, b.correctionAmount)
+            )
+        }
+    }
+}
+
+/**
+ * Spatially varying Adobe Camera Raw Linear Gradient (`Mask/Gradient`) light-leak wash mask
+ * defined in normalized upright image-space coordinates `[0..1] × [0..1]`.
+ */
+@Immutable
+data class LightLeakLinearMask(
+    val active: Boolean = false,
+    val zeroX: Float = 0.5f,
+    val zeroY: Float = 0.5f,
+    val fullX: Float = 1.0f,
+    val fullY: Float = 0.5f,
+    val inverted: Boolean = false,
+    val maskValue: Float = 1f,
+    val toningHueDeg: Float = 35f,
+    val toningSaturation: Float = 0f,
+    val localExposure: Float = 0f,
+    val localTemperature: Float = 0f,
+    val localTint: Float = 0f,
+    val correctionAmount: Float = 1f
+) {
+    val effectiveStrength: Float
+        get() = if (!active) 0f else (maskValue * correctionAmount).coerceIn(0f, 2f)
+
+    val isEffectivelyActive: Boolean
+        get() = effectiveStrength > 0.001f && (
+            toningSaturation > 0.001f ||
+                abs(localExposure) > 0.001f ||
+                abs(localTemperature) > 0.001f ||
+                abs(localTint) > 0.001f
+            )
+
+    /**
+     * Horizontally mirrors normalized linear gradient endpoints across `x = 0.5`
+     * while preserving all optical toning, exposure, temperature, and tint settings.
+     */
+    fun mirrorHorizontally(): LightLeakLinearMask = copy(
+        zeroX = 1f - zeroX,
+        fullX = 1f - fullX
+    )
+
+    fun scaledBy(intensity: Float): LightLeakLinearMask {
+        val t = intensity.coerceIn(0f, 1f)
+        if (!active || t <= 0.0001f) return NONE
+        return copy(correctionAmount = correctionAmount * t)
+    }
+
+    companion object {
+        val NONE = LightLeakLinearMask(active = false, correctionAmount = 0f)
+
+        fun lerp(a: LightLeakLinearMask, b: LightLeakLinearMask, fraction: Float): LightLeakLinearMask {
+            val t = fraction.coerceIn(0f, 1f)
+            val aActive = a.isEffectivelyActive
+            val bActive = b.isEffectivelyActive
+            if (!aActive && !bActive) return NONE
+            if (!aActive && bActive) {
+                return if (t <= 0.0001f) NONE else b.copy(correctionAmount = b.correctionAmount * t)
+            }
+            if (aActive && !bActive) {
+                val inv = 1f - t
+                return if (inv <= 0.0001f) NONE else a.copy(correctionAmount = a.correctionAmount * inv)
+            }
+            fun mix(x: Float, y: Float): Float = x + (y - x) * t
+            return LightLeakLinearMask(
+                active = true,
+                zeroX = mix(a.zeroX, b.zeroX),
+                zeroY = mix(a.zeroY, b.zeroY),
+                fullX = mix(a.fullX, b.fullX),
+                fullY = mix(a.fullY, b.fullY),
+                inverted = if (t < 0.5f) a.inverted else b.inverted,
+                maskValue = mix(a.maskValue, b.maskValue),
+                toningHueDeg = lerpHueDegrees(a.toningHueDeg, b.toningHueDeg, t),
+                toningSaturation = mix(a.toningSaturation, b.toningSaturation),
+                localExposure = mix(a.localExposure, b.localExposure),
+                localTemperature = mix(a.localTemperature, b.localTemperature),
+                localTint = mix(a.localTint, b.localTint),
+                correctionAmount = mix(a.correctionAmount, b.correctionAmount)
+            )
+        }
+    }
+}
+
+private fun lerpHueDegrees(aDeg: Float, bDeg: Float, t: Float): Float {
+    val a = ((aDeg % 360f) + 360f) % 360f
+    val b = ((bDeg % 360f) + 360f) % 360f
+    var delta = b - a
+    if (delta > 180f) delta -= 360f
+    if (delta < -180f) delta += 360f
+    return ((a + delta * t) % 360f + 360f) % 360f
+}
+
+/**
  * Lightroom / Camera Raw XMP-equivalent analog color grading parameter block.
- * Shared identically by BOTH the real-time OpenGL ES 2.0 CameraX preview shader
+ * Shared identically by BOTH the real-time AGSL GPU camera preview shader
  * and the high-resolution CPU/Skia post-capture processor to guarantee visual parity.
  */
 @Immutable
@@ -38,8 +219,14 @@ data class ColorGradingParams(
     val bwWeightR: Float = 0.299f,
     val bwWeightG: Float = 0.587f,
     val bwWeightB: Float = 0.114f,
-    val sepiaAmount: Float = 0f       // 0f..1f
+    val sepiaAmount: Float = 0f,      // 0f..1f
+    // Spatially varying XMP localized light leak masks (radial hotspot + linear wash)
+    val radialLeak: LightLeakRadialMask = LightLeakRadialMask.NONE,
+    val linearLeak: LightLeakLinearMask = LightLeakLinearMask.NONE
 ) {
+    val hasLightLeakMasks: Boolean
+        get() = radialLeak.isEffectivelyActive || linearLeak.isEffectivelyActive
+
     val isIdentity: Boolean
         get() = abs(exposure) < 0.001f &&
             abs(brightness) < 0.001f &&
@@ -59,11 +246,13 @@ data class ColorGradingParams(
             abs(m10) < 0.001f && abs(m11 - 1f) < 0.001f && abs(m12) < 0.001f &&
             abs(m20) < 0.001f && abs(m21) < 0.001f && abs(m22 - 1f) < 0.001f &&
             monochromeAmount < 0.001f &&
-            sepiaAmount < 0.001f
+            sepiaAmount < 0.001f &&
+            !hasLightLeakMasks
 
     /**
      * Returns this preset scaled by [intensity] in [0f..1f], linearly interpolating
-     * smoothly from neutral identity (0f) to full film look (1f).
+     * smoothly from neutral identity (0f) to full film look (1f), scaling both global grading
+     * and any localized light leak masks consistently.
      */
     fun scaledBy(intensity: Float): ColorGradingParams {
         val t = intensity.coerceIn(0f, 1f)
@@ -71,6 +260,15 @@ data class ColorGradingParams(
         if (t >= 0.9999f) return this
         return lerp(IDENTITY, this, t)
     }
+
+    /**
+     * Mirrors both radial and linear light leak masks horizontally across the vertical center axis
+     * while leaving all global grading parameters unchanged.
+     */
+    fun mirrorLightLeaksHorizontally(): ColorGradingParams = copy(
+        radialLeak = radialLeak.mirrorHorizontally(),
+        linearLeak = linearLeak.mirrorHorizontally()
+    )
 
     /**
      * Merges a preset (already scaled by preset intensity) with optional user fine-tune adjustments.
@@ -142,7 +340,9 @@ data class ColorGradingParams(
                 bwWeightR = mix(a.bwWeightR, b.bwWeightR),
                 bwWeightG = mix(a.bwWeightG, b.bwWeightG),
                 bwWeightB = mix(a.bwWeightB, b.bwWeightB),
-                sepiaAmount = mix(a.sepiaAmount, b.sepiaAmount)
+                sepiaAmount = mix(a.sepiaAmount, b.sepiaAmount),
+                radialLeak = LightLeakRadialMask.lerp(a.radialLeak, b.radialLeak, t),
+                linearLeak = LightLeakLinearMask.lerp(a.linearLeak, b.linearLeak, t)
             )
         }
     }

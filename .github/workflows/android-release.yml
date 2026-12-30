@@ -7,9 +7,9 @@ on:
   workflow_dispatch:
     inputs:
       release_tag:
-        description: 'Version tag to publish (e.g. v1.3.3)'
+        description: 'Version tag to publish (e.g. v1.3.4)'
         required: true
-        default: 'v1.3.3'
+        default: 'v1.3.4'
 
 permissions:
   contents: write
@@ -31,7 +31,9 @@ jobs:
           else
             TAG="${GITHUB_REF_NAME}"
           fi
-          if [ "$TAG" = "v1.3.3" ]; then
+          if [ "$TAG" = "v1.3.4" ]; then
+            TITLE="RetroGrade v1.3.4 – Analogue Light Leak Film Presets"
+          elif [ "$TAG" = "v1.3.3" ]; then
             TITLE="RetroGrade v1.3.3 – Premium Magazine & Cinematic Poster Frames"
           elif [ "$TAG" = "v1.3.2" ]; then
             TITLE="RetroGrade v1.3.2 – Permanent Release Signing & Seamless Updates"
@@ -165,14 +167,13 @@ jobs:
           **Build Type:** Permanently Signed Stable Production Release
 
           ## What's New in ${TAG}
-          - **Premium Magazine Cover Poster Frame:** Redesigned full-bleed vertical editorial composition with subtle top readability scrim, classic white serif \`RetroGrade Magazine\` masthead, \`VOL. 01 / ISSUE 07\` edition markings, stacked \`Travel / Style / Culture\` typography, and a crisp white EAN-13 barcode in the bottom-right corner — available for both freshly captured and gallery-imported photos.
-          - **Cinematic Film Poster Frame:** Deep matte-black analog poster layout with an organic golden-orange-to-crimson vertical left-edge analog light leak, balanced centered photographic framing, expressive white handwritten \`Memories\` script with a curved flourish underline, and a centered multicolour \`RetroGrade\` signature mark controlled cleanly by the optional Signature setting.
-          - **Smart Auto-Hide Film Preset Carousel & Adaptive Zoom Positioning:** The camera viewfinder now launches with a clutter-free collapsed \`Film Presets · 26\` pill and positions the single shared zoom selector cleanly below the live photographic preview with zero overlap. Expanding reveals all 26 presets and the Library button with an automatic 3-second inactivity collapse that pauses intelligently while touching, scrolling, browsing the Library, or capturing.
-          - **Minimal Checkmark Save Button in Photo Studio:** Replaced the top-right \`✓ Save\` pill with a clean, compact 48dp rounded-square orange icon-only checkmark button (\`"Save edits"\` accessibility label) aligned with Undo, Redo, and Compare while preserving all high-resolution save behavior.
-          - **Seamless In-Place Updates (Permanent Release Signing):** Built strictly with \`assembleRelease\` using RetroGrade's permanent release keystore (\`retrograde-release.jks\`, alias \`retrograde\`) and verified with Android \`apksigner\` and \`aapt2\` before publication. Users on \`v1.3.2\` can update directly in place via **Settings → Check for Updates** without losing photos or settings.
+          - **Four New Analogue Light Leak Film Presets (30 Built-In Presets Total):** Introduces a dedicated **Light Leaks** collection with **Amber Haze** (\`Light Leak Daylight - Soft Amber Haze\`), **Sun Flare** (\`Light Leak Daylight - Sun Flare\`), **Golden Edge** (\`Light Leak Daylight - Golden Edge\`), and **Amber Torch** (\`Light Leak Night - Amber Torch\`). Powered by authentic radial & linear XMP optical light leak masks across live camera preview, Photo Studio, gallery thumbnails, and full-resolution exports — contained strictly inside the photographic frame with zero border bleed.
+          - **Vintage Polaroid Caption Font Styles:** Personalize Polaroid border captions in Photo Studio with three offline handwritten styles directly below the caption input: **Classic** (preserved default handwritten font), **Antique** (authentic **Pinyon Script** ornamental vintage cursive), and **Signature** (authentic **Mrs Saint Delafield** flowing calligraphic signature), with live preview, Undo/Redo, optical anti-clipping layout, and full preview-to-export parity.
+          - **All 26 Existing Presets & Studio Features Preserved:** Keeps every existing Polaroid, 35mm, Vintage, and Night preset, smart auto-hide camera preset carousel (now showing \`Film Presets · 30\`), Magazine Cover & Film Poster frames, and the minimal icon-only orange checkmark Save button intact.
+          - **Seamless In-Place Updates (Permanent Release Signing):** Built strictly with \`assembleRelease\` using RetroGrade's permanent release keystore (\`retrograde-release.jks\`, alias \`retrograde\`) and verified with Android \`apksigner\` and \`aapt2\` before publication. Users on \`v1.3.2\` or \`v1.3.3\` can update directly in place via **Settings → Check for Updates** without losing photos or settings.
 
           > **One-Time Migration Note (Only for Older Debug-Signed Testing Builds — v1.3.0 / v1.3.1):**
-          > If you are already on permanently signed \`v1.3.2\`, simply update in place via **Settings → Check for Updates**. Only earlier debug-signed testing builds (\`v1.3.0\` / \`v1.3.1\`) require exporting any desired prints to \`Pictures/RetroGrade\`, uninstalling manually, and installing this permanently signed **RetroGrade.apk**.
+          > If you are already on permanently signed \`v1.3.2+\`, simply update in place via **Settings → Check for Updates**. Only earlier debug-signed testing builds (\`v1.3.0\` / \`v1.3.1\`) require exporting any desired prints to \`Pictures/RetroGrade\`, uninstalling manually, and installing this permanently signed **RetroGrade.apk**.
 
           ## Direct Download & Cryptographic Verification
           - **Android APK:** [Download RetroGrade.apk](${DIRECT_URL})

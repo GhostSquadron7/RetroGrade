@@ -13,6 +13,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -65,17 +66,24 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.R
+import com.example.data.model.CaptionFontStyle
 import com.example.data.model.CropPreset
 import com.example.data.model.PhotoEditState
 import com.example.data.model.PhotoFormat
@@ -87,10 +95,13 @@ import com.example.preset.PresetCategory
 import com.example.preset.PresetRegistry
 import com.example.ui.components.PresetCategoryChipRow
 import com.example.ui.components.PresetThumbnailCarousel
+import com.example.ui.theme.CaveatHandwritingFamily
 import com.example.ui.theme.EspressoCharcoal
 import com.example.ui.theme.JetBrainsMonoFamily
+import com.example.ui.theme.MrsSaintDelafieldCaptionFamily
 import com.example.ui.theme.MustardGold
 import com.example.ui.theme.PaperIvory
+import com.example.ui.theme.PinyonScriptCaptionFamily
 import com.example.ui.theme.TerracottaCoral
 import java.util.Locale
 import kotlin.math.abs
@@ -508,9 +519,11 @@ fun CropRotateToolPanel(
 @Composable
 fun TextAndCaptionToolPanel(
     caption: String,
+    captionFontStyle: CaptionFontStyle = CaptionFontStyle.CLASSIC,
     supportsCaption: Boolean,
     selectedTextId: String?,
     onCaptionChange: (String) -> Unit,
+    onCaptionFontChange: (CaptionFontStyle) -> Unit = {},
     onAddOverlayText: (String, Int, Boolean) -> Unit,
     onRemoveSelectedText: (String) -> Unit
 ) {
@@ -523,7 +536,7 @@ fun TextAndCaptionToolPanel(
             .fillMaxWidth()
             .verticalScroll(rememberScrollState())
             .padding(horizontal = 16.dp, vertical = 8.dp),
-        verticalArrangement = Arrangement.spacedBy(10.dp)
+        verticalArrangement = Arrangement.spacedBy(8.dp)
     ) {
         if (supportsCaption) {
             OutlinedTextField(
@@ -536,6 +549,12 @@ fun TextAndCaptionToolPanel(
                 modifier = Modifier
                     .fillMaxWidth()
                     .testTag("editor_caption_input")
+            )
+
+            CaptionFontSelectorRow(
+                selectedFont = captionFontStyle,
+                onSelectFont = onCaptionFontChange,
+                modifier = Modifier.fillMaxWidth()
             )
         }
 
@@ -608,6 +627,112 @@ fun TextAndCaptionToolPanel(
                         imageVector = Icons.Default.DeleteOutline,
                         contentDescription = "Remove selected text",
                         tint = MaterialTheme.colorScheme.error
+                    )
+                }
+            }
+        }
+    }
+}
+
+internal fun resolveCaptionComposeFontFamily(fontStyle: CaptionFontStyle): FontFamily = when (fontStyle) {
+    CaptionFontStyle.CLASSIC -> CaveatHandwritingFamily
+    CaptionFontStyle.ANTIQUE -> PinyonScriptCaptionFamily
+    CaptionFontStyle.SIGNATURE -> MrsSaintDelafieldCaptionFamily
+}
+
+/**
+ * Compact horizontal Polaroid border caption font selector displaying
+ * Classic | Antique | Signature, each with an "Aa" glyph preview rendered
+ * using its actual bundled offline font resource.
+ */
+@Composable
+fun CaptionFontSelectorRow(
+    selectedFont: CaptionFontStyle,
+    onSelectFont: (CaptionFontStyle) -> Unit,
+    modifier: Modifier = Modifier,
+    tagPrefix: String = "editor_caption_font"
+) {
+    val sampleText = stringResource(R.string.editor_caption_font_sample)
+    Row(
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        modifier = modifier
+            .selectableGroup()
+            .testTag("${tagPrefix}_selector")
+    ) {
+        CaptionFontStyle.entries.forEach { style ->
+            val isSelected = style == selectedFont
+            val label = when (style) {
+                CaptionFontStyle.CLASSIC -> stringResource(R.string.editor_caption_font_classic)
+                CaptionFontStyle.ANTIQUE -> stringResource(R.string.editor_caption_font_antique)
+                CaptionFontStyle.SIGNATURE -> stringResource(R.string.editor_caption_font_signature)
+            }
+            val cd = stringResource(R.string.editor_caption_font_cd, label)
+            val fontFamily = remember(style) { resolveCaptionComposeFontFamily(style) }
+
+            Surface(
+                shape = RoundedCornerShape(12.dp),
+                color = if (isSelected) {
+                    TerracottaCoral.copy(alpha = 0.13f)
+                } else {
+                    MaterialTheme.colorScheme.surfaceContainerLowest
+                },
+                border = BorderStroke(
+                    width = if (isSelected) 1.5.dp else 1.dp,
+                    color = if (isSelected) {
+                        TerracottaCoral
+                    } else {
+                        MaterialTheme.colorScheme.outlineVariant
+                    }
+                ),
+                modifier = Modifier
+                    .weight(1f)
+                    .minimumInteractiveComponentSize()
+                    .clip(RoundedCornerShape(12.dp))
+                    .selectable(
+                        selected = isSelected,
+                        onClick = { onSelectFont(style) },
+                        role = Role.RadioButton
+                    )
+                    .semantics(mergeDescendants = true) {
+                        contentDescription = cd
+                    }
+                    .testTag("${tagPrefix}_${style.id}")
+            ) {
+                Column(
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.Center,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 6.dp, vertical = 5.dp)
+                ) {
+                    val fontScale = androidx.compose.ui.platform.LocalDensity.current.fontScale.coerceAtLeast(1f)
+                    val dampedPreviewSp = (style.selectorPreviewSp / fontScale.coerceAtMost(1.45f) *
+                        fontScale.coerceAtMost(1.18f))
+                    Box(
+                        contentAlignment = Alignment.Center,
+                        modifier = Modifier.heightIn(min = 26.dp)
+                    ) {
+                        Text(
+                            text = sampleText,
+                            fontFamily = fontFamily,
+                            fontSize = dampedPreviewSp.sp,
+                            lineHeight = (dampedPreviewSp * 1.32f).sp,
+                            color = if (isSelected) TerracottaCoral else EspressoCharcoal,
+                            maxLines = 1,
+                            softWrap = false
+                        )
+                    }
+                    Text(
+                        text = label,
+                        style = MaterialTheme.typography.labelSmall,
+                        fontSize = 10.sp,
+                        lineHeight = 14.sp,
+                        fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
+                        color = if (isSelected) TerracottaCoral else MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        softWrap = false,
+                        overflow = TextOverflow.Ellipsis
                     )
                 }
             }

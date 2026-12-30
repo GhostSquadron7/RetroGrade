@@ -6,6 +6,7 @@ import android.content.pm.PackageManager
 import android.hardware.camera2.CameraManager
 import android.hardware.display.DisplayManager
 import android.net.Uri
+import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.provider.Settings
@@ -40,8 +41,10 @@ import com.example.camera.PhysicalCameraLens
 import com.example.camera.TapFocusStatus
 import com.example.camera.TapFocusTelemetry
 import com.example.camera.UniversalCameraDiscoveryEngine
+import com.example.imaging.AnalogGradingEngine
 import com.example.imaging.PresetThumbnailCache
 import com.example.performance.EffectivePerformanceProfile
+import com.example.preset.ColorGradingParams
 import com.example.preset.PresetRegistry
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
@@ -137,10 +140,12 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.draw.scale
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.withTransform
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onSizeChanged
@@ -236,6 +241,9 @@ fun CameraScreen(
     var liveFilterViewRef by remember { mutableStateOf<LiveFilterCameraView?>(null) }
     var previewViewRef by remember { mutableStateOf<PreviewView?>(null) }
     var fallbackToPreviewView by remember { mutableStateOf(false) }
+    var isLiveAgslActive by remember {
+        mutableStateOf(Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU)
+    }
     var bindRetryTrigger by remember { mutableIntStateOf(0) }
     var screenFlashActive by remember { mutableStateOf(false) }
     var savedWindowBrightness by remember { mutableStateOf<Float?>(null) }
@@ -1577,12 +1585,17 @@ fun CameraScreen(
                                                     onGlInitializationFailed = {
                                                         fallbackToPreviewView = true
                                                     }
+                                                    onAgslAvailabilityChanged = { active ->
+                                                        isLiveAgslActive = active
+                                                    }
+                                                    isLiveAgslActive = isAgslActive
                                                     setHorizontalFlip(unmirrorFrontPreview)
                                                     updateGrading(uiState.selectedPreset.grading, immediate = true)
                                                     liveFilterViewRef = this
                                                 }
                                             },
                                             update = { glView ->
+                                                isLiveAgslActive = glView.isAgslActive
                                                 glView.setHorizontalFlip(unmirrorFrontPreview)
                                                 glView.updateGrading(uiState.selectedPreset.grading)
                                             },
@@ -1610,6 +1623,15 @@ fun CameraScreen(
                                                 modifier = Modifier.fillMaxSize()
                                             )
                                         }
+                                    }
+
+                                    if ((!isLiveAgslActive || fallbackToPreviewView) &&
+                                        uiState.selectedPreset.grading.hasLightLeakMasks
+                                    ) {
+                                        LegacyLightLeakPreviewOverlay(
+                                            grading = uiState.selectedPreset.grading,
+                                            modifier = Modifier.fillMaxSize()
+                                        )
                                     }
 
                                     ViewfinderReticleOverlay(
@@ -2421,3 +2443,111 @@ private fun CameraUnavailableCard(
         }
     }
 }
+
+/**
+ * Lightweight live-preview light-leak overlay used exclusively on Android 8–12 (API 26–32)
+ * or when [LiveFilterCameraView] falls back to [PreviewView] without AGSL RuntimeShader support.
+ * On Android 13+ (API 33+), the GPU AGSL shader renders the exact localized light leak masks
+ * directly on the camera texture, so this overlay is never rendered there (zero double-application).
+ */
+@Composable
+private fun LegacyLightLeakPreviewOverlay(
+    grading: ColorGradingParams,
+    modifier: Modifier = Modifier
+) {
+    val lin = grading.linearLeak
+    val rad = grading.radialLeak
+    if (!lin.isEffectivelyActive && !rad.isEffectivelyActive) return
+
+    Canvas(
+        modifier = modifier.testTag("camera_legacy_light_leak_overlay")
+    ) {
+        val w = size.width
+        val h = size.height
+        if (w <= 1f || h <= 1f) return@Canvas
+
+        // 1. Secondary linear stray-light wash
+        if (lin.isEffectivelyActive) {
+            val strength = lin.effectiveStrength
+            val (hr, hg, hb) = AnalogGradingEngine.hueDegreesToRgb(lin.toningHueDeg)
+            val tintWarmth = (lin.localTemperature * 0.25f).coerceIn(0f, 0.25f)
+            val cr = (hr + tintWarmth).coerceIn(0f, 1f)
+            val cg = (hg + tintWarmth * 0.45f).coerceIn(0f, 1f)
+            val cb = (hb * (1f - tintWarmth * 0.6f)).coerceIn(0f, 1f)
+            val peakAlpha = (strength * (0.28f + lin.toningSaturation * 0.44f + lin.localExposure.coerceAtLeast(0f) * 0.30f))
+                .coerceIn(0f, 0.72f)
+            val leakColor = Color(cr, cg, cb, peakAlpha)
+            val midColor = Color(cr, cg, cb, peakAlpha * 0.48f)
+            val zeroColor = Color(cr, cg, cb, 0f)
+
+            val startOffset = Offset(lin.zeroX * w, lin.zeroY * h)
+            val endOffset = Offset(lin.fullX * w, lin.fullY * h)
+            val colors = if (lin.inverted) {
+                listOf(leakColor, midColor, zeroColor)
+            } else {
+                listOf(zeroColor, midColor, leakColor)
+            }
+            drawRect(
+                brush = Brush.linearGradient(
+                    colors = colors,
+                    start = startOffset,
+                    end = endOffset
+                ),
+                blendMode = BlendMode.Screen
+            )
+        }
+
+        // 2. Primary elliptical radial light-leak flare hotspot
+        if (rad.isEffectivelyActive) {
+            val strength = rad.effectiveStrength
+            val (hr, hg, hb) = AnalogGradingEngine.hueDegreesToRgb(rad.toningHueDeg)
+            val tintWarmth = (rad.localTemperature * 0.28f).coerceIn(0f, 0.28f)
+            val cr = (hr + tintWarmth).coerceIn(0f, 1f)
+            val cg = (hg + tintWarmth * 0.50f).coerceIn(0f, 1f)
+            val cb = (hb * (1f - tintWarmth * 0.65f)).coerceIn(0f, 1f)
+            val cx = ((rad.left + rad.right) * 0.5f) * w
+            val cy = ((rad.top + rad.bottom) * 0.5f) * h
+            val rx = (((rad.right - rad.left) * 0.5f).coerceAtLeast(0.05f)) * w
+            val ry = (((rad.bottom - rad.top) * 0.5f).coerceAtLeast(0.05f)) * h
+            val peakAlpha = (strength * (0.34f + rad.toningSaturation * 0.52f + rad.localExposure.coerceAtLeast(0f) * 0.36f))
+                .coerceIn(0f, 0.88f)
+            val coreColor = Color(
+                red = (cr + (1f - cr) * 0.35f).coerceIn(0f, 1f),
+                green = (cg + (0.94f - cg) * 0.30f).coerceIn(0f, 1f),
+                blue = (cb + (0.72f - cb) * 0.22f).coerceIn(0f, 1f),
+                alpha = peakAlpha
+            )
+            val haloColor = Color(cr, cg, cb, peakAlpha * 0.62f)
+            val edgeColor = Color(cr, cg, cb, 0f)
+            val baseRadius = rx.coerceAtLeast(1f)
+            val scaleY = (ry / baseRadius).coerceIn(0.25f, 4.0f)
+            val featherFrac = (rad.feather / 100f).coerceIn(0.01f, 1f)
+            val outerFactor = 1f + featherFrac * 0.45f
+            val outerRadius = (baseRadius * outerFactor).coerceAtLeast(1f)
+            val innerStop = ((1f - featherFrac).coerceAtLeast(0f) / outerFactor).coerceIn(0.05f, 0.70f)
+            val midStop = ((innerStop + 1f) * 0.5f).coerceIn(innerStop + 0.05f, 0.92f)
+
+            withTransform({
+                translate(left = cx, top = cy)
+                // Positive clockwise canvas rotation matches inverse point rotation (-angleDegrees) in CPU & AGSL
+                rotate(degrees = rad.angleDegrees, pivot = Offset.Zero)
+                scale(scaleX = 1f, scaleY = scaleY, pivot = Offset.Zero)
+            }) {
+                drawCircle(
+                    brush = Brush.radialGradient(
+                        0.0f to coreColor,
+                        innerStop to coreColor,
+                        midStop to haloColor,
+                        1.0f to edgeColor,
+                        center = Offset.Zero,
+                        radius = outerRadius
+                    ),
+                    radius = outerRadius,
+                    center = Offset.Zero,
+                    blendMode = BlendMode.Screen
+                )
+            }
+        }
+    }
+}
+

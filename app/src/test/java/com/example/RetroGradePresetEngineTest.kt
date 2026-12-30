@@ -59,9 +59,9 @@ class RetroGradePresetEngineTest {
     }
 
     @Test
-    fun registryContainsAll26CuratedPresetsWithUniqueIdsAndGrading() {
+    fun registryContainsAll30CuratedPresetsWithUniqueIdsAndGrading() {
         val all = PresetRegistry.allPresets
-        assertEquals("Expected curated library of exactly 26 presets", 26, all.size)
+        assertEquals("Expected built-in library of exactly 30 presets", 30, all.size)
 
         // Unique IDs
         assertEquals(all.size, all.map { it.id }.toSet().size)
@@ -70,7 +70,7 @@ class RetroGradePresetEngineTest {
         assertEquals(FilmPreset.NATURAL_ID, all.first().id)
         assertEquals(ColorGradingParams.IDENTITY, all.first().grading)
 
-        // Every required curated preset exists in exact display order
+        // Every required built-in preset exists in exact display order
         val expectedNames = listOf(
             "Natural",
             "P600 Natural", "P600 Warm", "P600 Cool", "P600 Faded",
@@ -79,7 +79,11 @@ class RetroGradePresetEngineTest {
             "Kodak Portra 400", "Kodak Gold 200", "Kodak Ultramax 400",
             "Fujifilm Superia 400", "Fujifilm Classic Chrome", "Fuji Nostalgic Negative", "CineStill 800T",
             "90s Film", "Soft Dream", "Golden Hour", "Old Money Film", "Disposable Camera",
-            "Vintage Flash", "Tokyo Nights", "Midnight Blue"
+            "Vintage Flash", "Tokyo Nights", "Midnight Blue",
+            "Light Leak Daylight - Soft Amber Haze",
+            "Light Leak Daylight - Sun Flare",
+            "Light Leak Daylight - Golden Edge",
+            "Light Leak Night - Amber Torch"
         )
         assertEquals(expectedNames, all.map { it.name })
 

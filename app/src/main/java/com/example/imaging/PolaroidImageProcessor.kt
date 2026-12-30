@@ -49,10 +49,6 @@ class PolaroidImageProcessor(private val context: Context) {
 
     val frameRenderer: PrintFrameRenderer by lazy { PrintFrameRenderer(context) }
 
-    private val handwritingTypeface: Typeface by lazy {
-        ResourcesCompat.getFont(context, R.font.caveat) ?: Typeface.SERIF
-    }
-
     private val monoTypeface: Typeface by lazy {
         ResourcesCompat.getFont(context, R.font.jetbrains_mono) ?: Typeface.MONOSPACE
     }
@@ -650,33 +646,6 @@ class PolaroidImageProcessor(private val context: Context) {
             }
             canvas.drawText(overlay.text, cx, cy - bounds.exactCenterY(), paint)
         }
-    }
-
-    private fun drawCaption(
-        canvas: Canvas,
-        caption: String,
-        inkColorArgb: Int,
-        areaLeft: Float,
-        areaTop: Float,
-        areaWidth: Float,
-        areaHeight: Float
-    ) {
-        val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            typeface = handwritingTypeface
-            color = inkColorArgb
-            textAlign = Paint.Align.CENTER
-            textSize = (areaHeight * 0.36f).coerceIn(28f, 110f)
-        }
-        // Auto-fit long captions smoothly within the Polaroid chin width
-        val maxW = areaWidth * 0.90f
-        while (paint.measureText(caption) > maxW && paint.textSize > 22f) {
-            paint.textSize -= 2f
-        }
-        val cx = areaLeft + areaWidth / 2f
-        val cy = areaTop + areaHeight * 0.54f
-        val bounds = Rect()
-        paint.getTextBounds(caption, 0, caption.length, bounds)
-        canvas.drawText(caption, cx, cy - bounds.exactCenterY(), paint)
     }
 
     private fun centerCropToAspectRatio(source: Bitmap, targetAspect: Float): Bitmap {

@@ -4,7 +4,7 @@ import com.example.data.model.FilmFilter
 import java.util.concurrent.CopyOnWriteArrayList
 
 /**
- * Central, curated registry for RetroGrade's 26 analog film & instant camera presets.
+ * Central, curated registry for RetroGrade's 30 built-in analog film & light leak presets.
  *
  * Organization & display order:
  *  - Original (1): Natural
@@ -14,6 +14,8 @@ import java.util.concurrent.CopyOnWriteArrayList
  *    Fujifilm Superia 400, Fujifilm Classic Chrome, Fuji Nostalgic Negative, CineStill 800T
  *  - Vintage & Editorial (5): 90s Film, Soft Dream, Golden Hour, Old Money Film, Disposable Camera
  *  - Night & Flash (3): Vintage Flash, Tokyo Nights, Midnight Blue
+ *  - Light Leaks (4): Light Leak Daylight - Soft Amber Haze, Light Leak Daylight - Sun Flare,
+ *    Light Leak Daylight - Golden Edge, Light Leak Night - Amber Torch
  *
  * Previously retired presets are kept strictly in [legacyRemovedPresetsById] solely so historical
  * saved prints continue rendering faithfully when reopened. They are never exposed in selectable
@@ -556,11 +558,73 @@ object PresetRegistry {
         )
     )
 
+    // --- 5. Light Leaks (4 presets) ---
+
+    private val lightLeaksPack = PresetPack(
+        packId = "light_leaks",
+        title = "Light Leaks",
+        presets = listOf(
+            FilmPreset(
+                id = "light_leak_soft_amber_haze",
+                name = "Light Leak Daylight - Soft Amber Haze",
+                shortName = "Amber Haze",
+                collection = "Light Leaks",
+                primaryCategory = PresetCategory.LIGHT_LEAKS,
+                categories = setOf(PresetCategory.LIGHT_LEAKS, PresetCategory.WARM_TONES, PresetCategory.VINTAGE),
+                description = "Warm daylight film with a soft, broadly diffused amber haze and gentle highlight roll-off.",
+                grading = LightLeakXmpDefinitions.softAmberHazeGrading,
+                swatchColors = listOf(0xFFF3CFA0, 0xFFD99E64, 0xFF7B5B3E),
+                isPremium = false,
+                legacyFilter = FilmFilter.GOLDEN_HOUR
+            ),
+            FilmPreset(
+                id = "light_leak_sun_flare",
+                name = "Light Leak Daylight - Sun Flare",
+                shortName = "Sun Flare",
+                collection = "Light Leaks",
+                primaryCategory = PresetCategory.LIGHT_LEAKS,
+                categories = setOf(PresetCategory.LIGHT_LEAKS, PresetCategory.WARM_TONES, PresetCategory.VINTAGE),
+                description = "Bright daylight film with a concentrated upper-right golden-orange sun flare and natural highlight bloom.",
+                grading = LightLeakXmpDefinitions.sunFlareGrading,
+                swatchColors = listOf(0xFFFFE08A, 0xFFFF8C2E, 0xFFB8431B),
+                isPremium = false,
+                legacyFilter = FilmFilter.GOLDEN_HOUR
+            ),
+            FilmPreset(
+                id = "light_leak_golden_edge",
+                name = "Light Leak Daylight - Golden Edge",
+                shortName = "Golden Edge",
+                collection = "Light Leaks",
+                primaryCategory = PresetCategory.LIGHT_LEAKS,
+                categories = setOf(PresetCategory.LIGHT_LEAKS, PresetCategory.WARM_TONES, PresetCategory.VINTAGE),
+                description = "Natural daylight film with controlled golden-yellow light leak illumination along the right edge.",
+                grading = LightLeakXmpDefinitions.goldenEdgeGrading,
+                swatchColors = listOf(0xFFFFEA8A, 0xFFE8B43C, 0xFF7D632C),
+                isPremium = false,
+                legacyFilter = FilmFilter.GOLDEN_HOUR
+            ),
+            FilmPreset(
+                id = "light_leak_amber_torch",
+                name = "Light Leak Night - Amber Torch",
+                shortName = "Amber Torch",
+                collection = "Light Leaks",
+                primaryCategory = PresetCategory.LIGHT_LEAKS,
+                categories = setOf(PresetCategory.LIGHT_LEAKS, PresetCategory.CINEMATIC, PresetCategory.WARM_TONES),
+                description = "Cinematic nighttime film with deep cool shadows and a warm amber-orange torch leak along the right edge.",
+                grading = LightLeakXmpDefinitions.amberTorchGrading,
+                swatchColors = listOf(0xFFFFA94D, 0xFFC75B1E, 0xFF1F2D3D),
+                isPremium = false,
+                legacyFilter = FilmFilter.CINEMATIC
+            )
+        )
+    )
+
     private val builtInPacks: List<PresetPack> = listOf(
         instantFilmPack,
         professional35mmPack,
         vintageEditorialPack,
-        nightFlashPack
+        nightFlashPack,
+        lightLeaksPack
     )
 
     /**
@@ -854,7 +918,7 @@ object PresetRegistry {
     ).associateBy { it.id }
 
     /**
-     * All selectable presets in exact curated display order (26 built-in presets,
+     * All selectable presets in exact curated display order (30 built-in presets,
      * always beginning with Natural).
      */
     val allPresets: List<FilmPreset>

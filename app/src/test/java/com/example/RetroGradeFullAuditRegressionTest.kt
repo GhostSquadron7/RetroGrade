@@ -339,9 +339,9 @@ class RetroGradeFullAuditRegressionTest {
 
     @Test
     fun stressTest_rapidPresetSwitchingAndConsecutiveCaptureEditDeleteCycles() = runTest {
-        // 1. Rapid preset switching across all 26 curated presets (100 transitions)
+        // 1. Rapid preset switching across all 30 built-in presets (100 transitions)
         val presets = PresetRegistry.allPresets
-        assertEquals("Expected exact curated 26 presets, found ${presets.size}", 26, presets.size)
+        assertEquals("Expected exact 30 built-in presets, found ${presets.size}", 30, presets.size)
         val tiny = createBitmap(32, 32, Bitmap.Config.ARGB_8888).apply {
             Canvas(this).drawColor(Color.rgb(160, 120, 95))
         }

@@ -180,7 +180,7 @@ internal fun isReducedMotionEnabled(context: Context): Boolean =
  * dark camera chassis.
  *
  * - Collapsed (default): hides horizontal thumbnails and the large Library tile to reclaim
- *   viewfinder space, displaying a compact, accessible "Film Presets · 26" trigger pill.
+ *   viewfinder space, displaying a compact, accessible "Film Presets · 30" trigger pill.
  * - Expanded: reveals the full horizontal preset carousel + Library button + compact "Hide"
  *   collapse button, and automatically collapses after [autoCollapseDelayMs] of inactivity
  *   when no interaction, scroll, Library sheet, dialog, capture, or accessibility focus is active.

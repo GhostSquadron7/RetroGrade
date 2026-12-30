@@ -352,6 +352,7 @@ fun EditorScreen(
                             onFinishSliderDrag = { viewModel.finishAdjustmentDrag() },
                             onToggleMemoryArea = { viewModel.toggleMemoryArea() },
                             onCaptionChange = { viewModel.updateCaption(it) },
+                            onCaptionFontChange = { viewModel.selectCaptionFont(it) },
                             onToggleDateStamp = { viewModel.toggleDateStamp() },
                             onResetToOriginalWhite = { viewModel.resetFrameToOriginalWhite() },
                             onUpdateFrameEditableText = { slotId, value ->
@@ -376,17 +377,28 @@ fun EditorScreen(
                             onRotateRight = { viewModel.rotateBy(90) },
                             onSelectCrop = { viewModel.selectCropPreset(it) }
                         )
-                        EditorTab.TEXT -> TextAndCaptionToolPanel(
-                            caption = uiState.editState.caption,
-                            supportsCaption = uiState.editState.format.supportsCaption &&
-                                uiState.editState.frameCustomization.resolvedDefinition().supportsMemoryArea,
-                            selectedTextId = uiState.selectedTextId,
-                            onCaptionChange = { viewModel.updateCaption(it) },
-                            onAddOverlayText = { text, color, pill ->
-                                viewModel.addTextOverlay(text, color, pill)
-                            },
-                            onRemoveSelectedText = { viewModel.removeTextOverlay(it) }
-                        )
+                        EditorTab.TEXT -> {
+                            val activeFrameDef = uiState.editState.frameCustomization.resolvedDefinition()
+                            val hasActiveBorder = uiState.editState.format != com.example.data.model.PhotoFormat.STANDARD_PHOTO ||
+                                uiState.editState.frameCustomization.addFrameToStandard
+                            val supportsMemoryCaption = hasActiveBorder &&
+                                activeFrameDef.supportsMemoryArea &&
+                                uiState.editState.frameCustomization.effectiveShowMemoryArea(
+                                    uiState.editState.format.frameConfig.memoryAreaSpec.supportsCaption
+                                )
+                            TextAndCaptionToolPanel(
+                                caption = uiState.editState.caption,
+                                captionFontStyle = uiState.editState.captionFontStyle,
+                                supportsCaption = supportsMemoryCaption,
+                                selectedTextId = uiState.selectedTextId,
+                                onCaptionChange = { viewModel.updateCaption(it) },
+                                onCaptionFontChange = { viewModel.selectCaptionFont(it) },
+                                onAddOverlayText = { text, color, pill ->
+                                    viewModel.addTextOverlay(text, color, pill)
+                                },
+                                onRemoveSelectedText = { viewModel.removeTextOverlay(it) }
+                            )
+                        }
                         EditorTab.STICKERS -> StickersToolPanel(
                             selectedStickerId = uiState.selectedStickerId,
                             onAddSticker = { viewModel.addSticker(it) },

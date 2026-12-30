@@ -39,6 +39,7 @@ import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.FavoriteBorder
+import androidx.compose.material.icons.filled.Flare
 import androidx.compose.material.icons.filled.GridView
 import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.Search
@@ -428,6 +429,12 @@ fun PresetCategoryChipRow(
                             tint = if (selected) EspressoCharcoal else MustardGold,
                             modifier = Modifier.size(14.dp)
                         )
+                        PresetCategory.LIGHT_LEAKS -> Icon(
+                            imageVector = Icons.Default.Flare,
+                            contentDescription = null,
+                            tint = if (selected) MustardGold else TerracottaCoral,
+                            modifier = Modifier.size(14.dp)
+                        )
                         else -> Unit
                     }
                     Text(
@@ -531,7 +538,7 @@ fun PresetBrowserBottomSheet(
             OutlinedTextField(
                 value = searchQuery,
                 onValueChange = onSearchQueryChange,
-                placeholder = { Text("Search Kodak, Portra, P600, Instax, B&W...") },
+                placeholder = { Text("Search Kodak, Portra, P600, Light Leaks, B&W...") },
                 singleLine = true,
                 leadingIcon = {
                     Icon(

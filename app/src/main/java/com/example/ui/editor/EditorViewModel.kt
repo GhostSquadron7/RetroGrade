@@ -766,6 +766,14 @@ class EditorViewModel(
         }
     }
 
+    fun selectCaptionFont(fontStyle: com.example.data.model.CaptionFontStyle) {
+        if (_uiState.value.editState.captionFontStyle == fontStyle) return
+        soundAndHaptics.playButtonTap()
+        commitEdit(pushHistory = true, rerenderBitmap = false) { state ->
+            state.copy(captionFontStyle = fontStyle)
+        }
+    }
+
     fun addTextOverlay(text: String, colorArgb: Int, hasPill: Boolean) {
         val trimmed = text.trim()
         if (trimmed.isEmpty()) return

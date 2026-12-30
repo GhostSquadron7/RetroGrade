@@ -134,36 +134,36 @@ class ReleaseV130VerificationTest {
     )
 
     @Test
-    fun versionIdentityMatchesV133ReleaseMetadata() {
-        assertEquals("1.3.3", BuildConfig.VERSION_NAME)
-        assertEquals(7, BuildConfig.VERSION_CODE)
+    fun versionIdentityMatchesV134ReleaseMetadata() {
+        assertEquals("1.3.4", BuildConfig.VERSION_NAME)
+        assertEquals(8, BuildConfig.VERSION_CODE)
         assertEquals("com.aistudio.snapora.vxkrmp", BuildConfig.APPLICATION_ID)
         assertEquals("https://github.com/GhostSquadron7/RetroGrade/releases", UpdateConstants.RELEASES_URL)
         assertTrue(
-            "Remote v1.3.3 (code 7) must be detected as newer than installed v1.3.2 (code 6)",
+            "Remote v1.3.4 (code 8) must be detected as newer than installed v1.3.3 (code 7)",
             VersionComparator.isUpdateAvailable(
-                installedVersionName = "1.3.2",
-                installedVersionCode = 6L,
+                installedVersionName = "1.3.3",
+                installedVersionCode = 7L,
                 remoteVersionName = BuildConfig.VERSION_NAME,
                 remoteVersionCode = BuildConfig.VERSION_CODE.toLong()
             )
         )
         assertFalse(
-            "Installed v1.3.3 (code 7) must be UpToDate against remote v1.3.3 (code 7)",
-            VersionComparator.isUpdateAvailable(
-                installedVersionName = BuildConfig.VERSION_NAME,
-                installedVersionCode = BuildConfig.VERSION_CODE.toLong(),
-                remoteVersionName = "1.3.3",
-                remoteVersionCode = 7L
-            )
-        )
-        assertTrue(
-            "Remote v1.3.4 (code 8) must be detected as newer than v1.3.3 (code 7)",
+            "Installed v1.3.4 (code 8) must be UpToDate against remote v1.3.4 (code 8)",
             VersionComparator.isUpdateAvailable(
                 installedVersionName = BuildConfig.VERSION_NAME,
                 installedVersionCode = BuildConfig.VERSION_CODE.toLong(),
                 remoteVersionName = "1.3.4",
                 remoteVersionCode = 8L
+            )
+        )
+        assertTrue(
+            "Remote v1.3.5 (code 9) must be detected as newer than v1.3.4 (code 8)",
+            VersionComparator.isUpdateAvailable(
+                installedVersionName = BuildConfig.VERSION_NAME,
+                installedVersionCode = BuildConfig.VERSION_CODE.toLong(),
+                remoteVersionName = "1.3.5",
+                remoteVersionCode = 9L
             )
         )
     }
@@ -689,7 +689,7 @@ class ReleaseV130VerificationTest {
         val source = solidBitmap(240, 300, Color.rgb(138, 122, 108))
         try {
             val allPresets = PresetRegistry.allPresets
-            assertEquals("RetroGrade must preserve all 26 curated film presets", 26, allPresets.size)
+            assertEquals("RetroGrade must preserve all 30 built-in film presets", 30, allPresets.size)
             for (preset in allPresets) {
                 val graded = processor.renderEditedPhotoWindow(
                     source = source,

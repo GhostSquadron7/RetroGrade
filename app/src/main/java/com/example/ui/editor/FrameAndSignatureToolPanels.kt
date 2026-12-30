@@ -71,6 +71,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.R
+import com.example.data.model.CaptionFontStyle
 import com.example.data.model.PhotoEditState
 import com.example.data.model.PhotoFormat
 import com.example.data.model.StandardAspectRatio
@@ -119,6 +120,7 @@ fun FramesToolPanel(
     onFinishSliderDrag: () -> Unit,
     onToggleMemoryArea: () -> Unit,
     onCaptionChange: (String) -> Unit,
+    onCaptionFontChange: (CaptionFontStyle) -> Unit = {},
     onToggleDateStamp: () -> Unit,
     onResetToOriginalWhite: () -> Unit,
     onUpdateFrameEditableText: (slotId: String, value: String) -> Unit = { _, _ -> },
@@ -566,6 +568,15 @@ fun FramesToolPanel(
                                 .fillMaxWidth()
                                 .padding(horizontal = 16.dp)
                                 .testTag("editor_frame_memory_caption_input")
+                        )
+
+                        CaptionFontSelectorRow(
+                            selectedFont = editState.captionFontStyle,
+                            onSelectFont = onCaptionFontChange,
+                            tagPrefix = "editor_frame_caption_font",
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 16.dp)
                         )
                     }
                 }

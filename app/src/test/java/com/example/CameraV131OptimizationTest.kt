@@ -587,17 +587,17 @@ class CameraV131OptimizationTest {
     }
 
     @Test
-    fun v133ReleaseVersionAndUpdateMetadataAreCompatibleWithInAppUpdater() {
-        assertEquals("1.3.3", BuildConfig.VERSION_NAME)
-        assertEquals(7, BuildConfig.VERSION_CODE)
+    fun v134ReleaseVersionAndUpdateMetadataAreCompatibleWithInAppUpdater() {
+        assertEquals("1.3.4", BuildConfig.VERSION_NAME)
+        assertEquals(8, BuildConfig.VERSION_CODE)
         assertEquals("com.aistudio.snapora.vxkrmp", BuildConfig.APPLICATION_ID)
         assertEquals(UpdateConstants.EXPECTED_APPLICATION_ID, BuildConfig.APPLICATION_ID)
 
-        // Simulated v1.3.3 update.json published on GitHub Releases
+        // Simulated v1.3.4 update.json published on GitHub Releases
         val remoteJson = """
             {
-              "versionName": "1.3.3",
-              "versionCode": 7,
+              "versionName": "1.3.4",
+              "versionCode": 8,
               "applicationId": "com.aistudio.snapora.vxkrmp",
               "minSdk": 26,
               "apkFileName": "RetroGrade.apk",
@@ -609,16 +609,16 @@ class CameraV131OptimizationTest {
         """.trimIndent()
         val parsed = UpdateMetadata.fromJsonObject(JSONObject(remoteJson))
         assertNotNull(parsed)
-        assertEquals("1.3.3", parsed!!.versionName)
-        assertEquals(7L, parsed.versionCode)
+        assertEquals("1.3.4", parsed!!.versionName)
+        assertEquals(8L, parsed.versionCode)
         assertEquals("com.aistudio.snapora.vxkrmp", parsed.applicationId)
         assertEquals("bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", parsed.signingCertSha256)
 
-        // Existing v1.3.2 (versionCode 6) users detect v1.3.3 (versionCode 7) as newer
+        // Existing v1.3.3 (versionCode 7) users detect v1.3.4 (versionCode 8) as newer
         assertTrue(
             VersionComparator.isUpdateAvailable(
-                installedVersionName = "1.3.2",
-                installedVersionCode = 6L,
+                installedVersionName = "1.3.3",
+                installedVersionCode = 7L,
                 remoteVersionName = parsed.versionName,
                 remoteVersionCode = parsed.versionCode,
                 isDraft = false,

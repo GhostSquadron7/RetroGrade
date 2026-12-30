@@ -4,17 +4,22 @@ import android.graphics.Bitmap
 import android.graphics.Color
 import androidx.core.graphics.createBitmap
 import com.example.preset.ColorGradingParams
+import com.example.preset.LightLeakLinearMask
+import com.example.preset.LightLeakRadialMask
+import kotlin.math.PI
 import kotlin.math.abs
+import kotlin.math.cos
 import kotlin.math.max
 import kotlin.math.pow
 import kotlin.math.roundToInt
+import kotlin.math.sin
 import kotlin.math.sqrt
 
 /**
  * High-precision CPU/Skia analog color grading kernel implementing the EXACT same
- * mathematical pipeline as the real-time OpenGL ES 2.0 camera preview shader.
+ * mathematical pipeline as the real-time AGSL GPU camera preview shader in [com.example.camera.LiveFilterCameraView].
  *
- * Processing order (identical to LiveFilterCameraView fragment shader):
+ * Processing order (identical to LiveFilterCameraView AGSL shader):
  * 1. Sharpness (3x3 unsharp mask when active)
  * 2. Exposure + Brightness + Contrast
  * 3. Highlights & Shadows luminance-masked tonal curve
@@ -24,9 +29,69 @@ import kotlin.math.sqrt
  * 7. Monochrome / Sepia Emulsion Response
  * 8. Shadow & Highlight Split Toning
  * 9. Analog Matte Film Fade (lifted black floor)
- * 10. Optional Optical Radial Vignette (when rendered inline for thumbnails)
+ * 10. Spatially varying XMP Light Leak Masks (Linear Wash + Radial Hotspot) in normalized [0..1]² space
+ * 11. Optional Optical Radial Vignette (when rendered inline for thumbnails)
  */
 object AnalogGradingEngine {
+
+    /**
+     * Converts a hue angle in degrees `[0..360)` to a pure saturated RGB unit color `(r, g, b)`.
+     * Shared identically with the AGSL GPU shader for 1:1 light leak color parity.
+     */
+    fun hueDegreesToRgb(hueDeg: Float): Triple<Float, Float, Float> {
+        val h = (((hueDeg % 360f) + 360f) % 360f) / 60f
+        val r = (abs(h - 3f) - 1f).coerceIn(0f, 1f)
+        val g = (2f - abs(h - 2f)).coerceIn(0f, 1f)
+        val b = (2f - abs(h - 4f)).coerceIn(0f, 1f)
+        return Triple(r, g, b)
+    }
+
+    /**
+     * Evaluates the normalized `[0..1+]` optical mask weight of a [LightLeakLinearMask]
+     * at normalized upright image coordinates `(u, v) ∈ [0..1]²`.
+     */
+    fun evaluateLinearMaskWeight(u: Float, v: Float, mask: LightLeakLinearMask): Float {
+        val strength = mask.effectiveStrength
+        if (!mask.isEffectivelyActive || strength <= 0.001f) return 0f
+        val vx = mask.fullX - mask.zeroX
+        val vy = mask.fullY - mask.zeroY
+        val invLenSq = 1f / max(vx * vx + vy * vy, 0.0001f)
+        val proj = ((u - mask.zeroX) * vx + (v - mask.zeroY) * vy) * invLenSq
+        val t = proj.coerceIn(0f, 1f)
+        var w = t * t * (3f - 2f * t)
+        if (mask.inverted) w = 1f - w
+        return (w * strength).coerceIn(0f, 1.5f)
+    }
+
+    /**
+     * Evaluates the normalized `[0..1+]` optical mask weight of a [LightLeakRadialMask]
+     * at normalized upright image coordinates `(u, v) ∈ [0..1]²`.
+     */
+    fun evaluateRadialMaskWeight(u: Float, v: Float, mask: LightLeakRadialMask): Float {
+        val strength = mask.effectiveStrength
+        if (!mask.isEffectivelyActive || strength <= 0.001f) return 0f
+        val cx = (mask.left + mask.right) * 0.5f
+        val cy = (mask.top + mask.bottom) * 0.5f
+        val invRx = 1f / max(abs(mask.right - mask.left) * 0.5f, 0.001f)
+        val invRy = 1f / max(abs(mask.bottom - mask.top) * 0.5f, 0.001f)
+        val rad = -mask.angleDegrees * (PI.toFloat() / 180f)
+        val cosA = cos(rad)
+        val sinA = sin(rad)
+        val dx = u - cx
+        val dy = v - cy
+        val lx = (dx * cosA - dy * sinA) * invRx
+        val ly = (dx * sinA + dy * cosA) * invRy
+        val dist = sqrt(lx * lx + ly * ly)
+
+        val f = (mask.feather / 100f).coerceIn(0.01f, 1f)
+        val inner = max(0f, 1f - f)
+        val outer = 1f + f * 0.45f
+        val t = ((dist - inner) / max(outer - inner, 0.001f)).coerceIn(0f, 1f)
+        val smooth = 1f - (t * t * (3f - 2f * t))
+        var w = smooth * (0.78f + 0.22f * smooth)
+        if (mask.inverted) w = 1f - w
+        return (w * strength).coerceIn(0f, 1.5f)
+    }
 
     /**
      * Applies [params] to [source] and returns a newly allocated graded ARGB_8888 Bitmap.
@@ -106,6 +171,53 @@ object AnalogGradingEngine {
         val hasFade = fadeFloor > 0.001f
         val doVignette = includeVignette && params.vignette > 0.01f
 
+        // Precompute Linear Light Leak Mask constants (zero per-pixel allocation)
+        val linMask = params.linearLeak
+        val hasLinLeak = linMask.isEffectivelyActive
+        val linStrength = linMask.effectiveStrength
+        val linZeroX = linMask.zeroX
+        val linZeroY = linMask.zeroY
+        val linVx = linMask.fullX - linMask.zeroX
+        val linVy = linMask.fullY - linMask.zeroY
+        val linInvLenSq = 1f / max(linVx * linVx + linVy * linVy, 0.0001f)
+        val linScaleX = linVx * linInvLenSq
+        val linScaleY = linVy * linInvLenSq
+        val linInverted = linMask.inverted
+        val (linR, linG, linB) = if (hasLinLeak) hueDegreesToRgb(linMask.toningHueDeg) else Triple(1f, 0.6f, 0f)
+        val linSat = linMask.toningSaturation
+        val linExp = linMask.localExposure
+        val linExpPos = max(linExp, 0f)
+        val linTempR = linMask.localTemperature * 0.11f + linMask.localTint * 0.035f
+        val linTempG = linMask.localTemperature * 0.025f - linMask.localTint * 0.045f
+        val linTempB = -linMask.localTemperature * 0.095f + linMask.localTint * 0.025f
+        val linScreenBase = linSat * (0.46f + linExpPos * 0.78f)
+
+        // Precompute Radial Light Leak Mask constants (zero per-pixel allocation)
+        val radMask = params.radialLeak
+        val hasRadLeak = radMask.isEffectivelyActive
+        val radStrength = radMask.effectiveStrength
+        val radCx = (radMask.left + radMask.right) * 0.5f
+        val radCy = (radMask.top + radMask.bottom) * 0.5f
+        val radInvRx = 1f / max(abs(radMask.right - radMask.left) * 0.5f, 0.001f)
+        val radInvRy = 1f / max(abs(radMask.bottom - radMask.top) * 0.5f, 0.001f)
+        val radAngle = -radMask.angleDegrees * (PI.toFloat() / 180f)
+        val radCos = cos(radAngle)
+        val radSin = sin(radAngle)
+        val radFeather = (radMask.feather / 100f).coerceIn(0.01f, 1f)
+        val radInner = max(0f, 1f - radFeather)
+        val radInvSpan = 1f / max((1f + radFeather * 0.45f) - radInner, 0.001f)
+        val radInverted = radMask.inverted
+        val (radR, radG, radB) = if (hasRadLeak) hueDegreesToRgb(radMask.toningHueDeg) else Triple(1f, 0.6f, 0f)
+        val radSat = radMask.toningSaturation
+        val radExp = radMask.localExposure
+        val radExpPos = max(radExp, 0f)
+        val radTempR = radMask.localTemperature * 0.11f + radMask.localTint * 0.035f
+        val radTempG = radMask.localTemperature * 0.025f - radMask.localTint * 0.045f
+        val radTempB = -radMask.localTemperature * 0.095f + radMask.localTint * 0.025f
+        val radScreenBase = radSat * (0.46f + radExpPos * 0.78f)
+
+        val needsUv = doVignette || hasLinLeak || hasRadLeak
+
         val inv255 = 1f / 255f
         val invW = 1f / max(1, w - 1)
         val invH = 1f / max(1, h - 1)
@@ -114,7 +226,10 @@ object AnalogGradingEngine {
         // (cuts peak pixel-buffer RAM by 33-50% on 12MP+ captures and editor previews).
         var idx = 0
         for (y in 0 until h) {
-            val ny = if (doVignette) (y * invH - 0.5f) else 0f
+            val v = if (needsUv) y * invH else 0f
+            val ny = if (doVignette) (v - 0.5f) else 0f
+            val linRowTerm = if (hasLinLeak) (v - linZeroY) * linScaleY else 0f
+            val radDy = if (hasRadLeak) (v - radCy) else 0f
             for (x in 0 until w) {
                 val pixel = working[idx]
                 val a = (pixel ushr 24) and 0xFF
@@ -215,9 +330,80 @@ object AnalogGradingEngine {
                     b = b * invFade + fadeFloor
                 }
 
-                // 9. Optional inline radial vignette (used for fast preset thumbnails)
+                val u = if (needsUv) x * invW else 0f
+
+                // 9a. Spatially varying Linear Gradient Light Leak Wash
+                if (hasLinLeak) {
+                    val proj = ((u - linZeroX) * linScaleX + linRowTerm).coerceIn(0f, 1f)
+                    var lw = proj * proj * (3f - 2f * proj)
+                    if (linInverted) lw = 1f - lw
+                    lw = (lw * linStrength).coerceIn(0f, 1.5f)
+                    if (lw > 0.001f) {
+                        val localExpMul = 2f.pow(linExp * lw * 0.72f)
+                        r = r * localExpMul + linTempR * lw
+                        g = g * localExpMul + linTempG * lw
+                        b = b * localExpMul + linTempB * lw
+
+                        val coreBloom = smoothStep(0.42f, 1f, lw) * linExpPos * linSat
+                        val bloomMix = (coreBloom * 1.45f).coerceIn(0f, 0.62f)
+                        val lightR = linR + (1.00f - linR) * bloomMix
+                        val lightG = linG + (0.93f - linG) * bloomMix
+                        val lightB = linB + (0.74f - linB) * bloomMix
+
+                        val screenOp = (lw * linScreenBase).coerceIn(0f, 0.92f)
+                        val sr = lightR * screenOp
+                        val sg = lightG * screenOp
+                        val sb = lightB * screenOp
+
+                        val cr = r.coerceIn(0f, 1f)
+                        val cg = g.coerceIn(0f, 1f)
+                        val cb = b.coerceIn(0f, 1f)
+                        r = cr + sr - cr * sr
+                        g = cg + sg - cg * sg
+                        b = cb + sb - cb * sb
+                    }
+                }
+
+                // 9b. Spatially varying Radial Gradient Light Leak Hotspot
+                if (hasRadLeak) {
+                    val radDx = u - radCx
+                    val lx = (radDx * radCos - radDy * radSin) * radInvRx
+                    val ly = (radDx * radSin + radDy * radCos) * radInvRy
+                    val dist = sqrt(lx * lx + ly * ly)
+                    val t = ((dist - radInner) * radInvSpan).coerceIn(0f, 1f)
+                    val smooth = 1f - (t * t * (3f - 2f * t))
+                    var rw = smooth * (0.78f + 0.22f * smooth)
+                    if (radInverted) rw = 1f - rw
+                    rw = (rw * radStrength).coerceIn(0f, 1.5f)
+                    if (rw > 0.001f) {
+                        val localExpMul = 2f.pow(radExp * rw * 0.72f)
+                        r = r * localExpMul + radTempR * rw
+                        g = g * localExpMul + radTempG * rw
+                        b = b * localExpMul + radTempB * rw
+
+                        val coreBloom = smoothStep(0.42f, 1f, rw) * radExpPos * radSat
+                        val bloomMix = (coreBloom * 1.45f).coerceIn(0f, 0.62f)
+                        val lightR = radR + (1.00f - radR) * bloomMix
+                        val lightG = radG + (0.93f - radG) * bloomMix
+                        val lightB = radB + (0.74f - radB) * bloomMix
+
+                        val screenOp = (rw * radScreenBase).coerceIn(0f, 0.92f)
+                        val sr = lightR * screenOp
+                        val sg = lightG * screenOp
+                        val sb = lightB * screenOp
+
+                        val cr = r.coerceIn(0f, 1f)
+                        val cg = g.coerceIn(0f, 1f)
+                        val cb = b.coerceIn(0f, 1f)
+                        r = cr + sr - cr * sr
+                        g = cg + sg - cg * sg
+                        b = cb + sb - cb * sb
+                    }
+                }
+
+                // 10. Optional inline radial vignette (used for fast preset thumbnails)
                 if (doVignette) {
-                    val nx = x * invW - 0.5f
+                    val nx = u - 0.5f
                     val dist = sqrt(nx * nx + ny * ny)
                     val vig = 1f - params.vignette * 0.58f * smoothStep(0.32f, 0.86f, dist)
                     r *= vig
@@ -238,13 +424,36 @@ object AnalogGradingEngine {
     }
 
     /**
-     * Evaluates a single normalized RGB pixel through the exact grading math.
+     * Evaluates a single normalized RGB pixel through the global grading math (no spatial masks).
      * Used in unit tests to assert numeric parity between presets, intensity blending, and adjustments.
      */
     fun gradeSingleRgb(
         rIn: Float,
         gIn: Float,
         bIn: Float,
+        params: ColorGradingParams
+    ): Triple<Float, Float, Float> = gradeSingleRgbAt(
+        rIn = rIn,
+        gIn = gIn,
+        bIn = bIn,
+        u = 0.5f,
+        v = 0.5f,
+        params = params.copy(
+            radialLeak = LightLeakRadialMask.NONE,
+            linearLeak = LightLeakLinearMask.NONE
+        )
+    )
+
+    /**
+     * Evaluates a single normalized RGB pixel at normalized image coordinates `(u, v) ∈ [0..1]²`
+     * through BOTH global grading AND spatially varying light leak masks.
+     */
+    fun gradeSingleRgbAt(
+        rIn: Float,
+        gIn: Float,
+        bIn: Float,
+        u: Float,
+        v: Float,
         params: ColorGradingParams
     ): Triple<Float, Float, Float> {
         if (params.isIdentity) return Triple(rIn.coerceIn(0f, 1f), gIn.coerceIn(0f, 1f), bIn.coerceIn(0f, 1f))
@@ -308,7 +517,73 @@ object AnalogGradingEngine {
             g = g * invFade + fadeFloor
             b = b * invFade + fadeFloor
         }
+
+        // Linear wash followed by radial hotspot
+        val linW = evaluateLinearMaskWeight(u, v, params.linearLeak)
+        if (linW > 0.001f) {
+            val (lr, lg, lb) = applySingleLightLeak(
+                r, g, b, linW,
+                hueDegreesToRgb(params.linearLeak.toningHueDeg),
+                params.linearLeak.toningSaturation,
+                params.linearLeak.localExposure,
+                params.linearLeak.localTemperature,
+                params.linearLeak.localTint
+            )
+            r = lr; g = lg; b = lb
+        }
+
+        val radW = evaluateRadialMaskWeight(u, v, params.radialLeak)
+        if (radW > 0.001f) {
+            val (rr, rg, rb) = applySingleLightLeak(
+                r, g, b, radW,
+                hueDegreesToRgb(params.radialLeak.toningHueDeg),
+                params.radialLeak.toningSaturation,
+                params.radialLeak.localExposure,
+                params.radialLeak.localTemperature,
+                params.radialLeak.localTint
+            )
+            r = rr; g = rg; b = rb
+        }
+
         return Triple(r.coerceIn(0f, 1f), g.coerceIn(0f, 1f), b.coerceIn(0f, 1f))
+    }
+
+    private fun applySingleLightLeak(
+        rIn: Float,
+        gIn: Float,
+        bIn: Float,
+        weight: Float,
+        leakRgb: Triple<Float, Float, Float>,
+        toningSat: Float,
+        localExposure: Float,
+        localTemp: Float,
+        localTint: Float
+    ): Triple<Float, Float, Float> {
+        val localExpMul = 2f.pow(localExposure * weight * 0.72f)
+        val r = rIn * localExpMul + (localTemp * 0.11f + localTint * 0.035f) * weight
+        val g = gIn * localExpMul + (localTemp * 0.025f - localTint * 0.045f) * weight
+        val b = bIn * localExpMul + (-localTemp * 0.095f + localTint * 0.025f) * weight
+
+        val expPos = max(localExposure, 0f)
+        val coreBloom = smoothStep(0.42f, 1f, weight) * expPos * toningSat
+        val bloomMix = (coreBloom * 1.45f).coerceIn(0f, 0.62f)
+        val lightR = leakRgb.first + (1.00f - leakRgb.first) * bloomMix
+        val lightG = leakRgb.second + (0.93f - leakRgb.second) * bloomMix
+        val lightB = leakRgb.third + (0.74f - leakRgb.third) * bloomMix
+
+        val screenOp = (weight * toningSat * (0.46f + expPos * 0.78f)).coerceIn(0f, 0.92f)
+        val sr = lightR * screenOp
+        val sg = lightG * screenOp
+        val sb = lightB * screenOp
+
+        val cr = r.coerceIn(0f, 1f)
+        val cg = g.coerceIn(0f, 1f)
+        val cb = b.coerceIn(0f, 1f)
+        return Triple(
+            (cr + sr - cr * sr).coerceIn(0f, 1f),
+            (cg + sg - cg * sg).coerceIn(0f, 1f),
+            (cb + sb - cb * sb).coerceIn(0f, 1f)
+        )
     }
 
     private fun applyUnsharpMask(pixels: IntArray, w: Int, h: Int, sharpness: Float): IntArray {

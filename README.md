@@ -8,22 +8,22 @@ RetroGrade processes all camera photos, film presets, print frames, and edits **
 
 ---
 
-## Direct APK Download (v1.3.3)
+## Direct APK Download (v1.3.4)
 
-- **Latest Stable Android APK (v1.3.3):** [https://github.com/GhostSquadron7/RetroGrade/releases/download/v1.3.3/RetroGrade.apk](https://github.com/GhostSquadron7/RetroGrade/releases/download/v1.3.3/RetroGrade.apk)
+- **Latest Stable Android APK (v1.3.4):** [https://github.com/GhostSquadron7/RetroGrade/releases/download/v1.3.4/RetroGrade.apk](https://github.com/GhostSquadron7/RetroGrade/releases/download/v1.3.4/RetroGrade.apk)
 - **Always-Latest Direct Download:** [https://github.com/GhostSquadron7/RetroGrade/releases/latest/download/RetroGrade.apk](https://github.com/GhostSquadron7/RetroGrade/releases/latest/download/RetroGrade.apk)
 - **Source Code Repository:** [https://github.com/GhostSquadron7/RetroGrade](https://github.com/GhostSquadron7/RetroGrade)
 - **All Versions & Release History:** [https://github.com/GhostSquadron7/RetroGrade/releases](https://github.com/GhostSquadron7/RetroGrade/releases)
 
 ---
 
-## What's New in v1.3.3
+## What's New in v1.3.4
 
-- **Premium Magazine Cover Poster Frame:** Full-bleed vertical editorial poster with subtle readability gradients, classic white serif `RetroGrade Magazine` masthead, `VOL. 01 / ISSUE 07` edition markings, stacked `Travel / Style / Culture` editorial words, and a crisp bottom-right EAN-13 barcode.
-- **Cinematic Film Poster Frame:** Deep matte-black analog poster with a multi-layered vertical orange-to-golden-yellow left-edge analog light leak, centered photographic framing, expressive white handwritten `Memories` script with a curved underline flourish, and a centered multicolour `RetroGrade` signature mark toggleable via **Edit → Signature**.
-- **Smart Auto-Hide Film Preset Carousel & Adaptive Zoom Positioning:** Launches in a clean, unobstructed collapsed state (`Film Presets · 26`) with the single shared zoom selector positioned cleanly below the live preview. Expanding reveals all 26 presets and the Library tile with an intelligent 3-second inactivity auto-collapse that pauses during scrolling, touching, Library browsing, and capture.
-- **Minimal Checkmark Save Button:** Refined Photo Studio's top-right save control into a compact 48dp rounded-square orange icon-only checkmark button (`"Save edits"` accessible description) while preserving all non-destructive save and export functionality.
-- **Seamless In-Place Upgrade from v1.3.2:** Signed with RetroGrade's permanent release keystore (`retrograde-release.jks`, alias `retrograde`) for smooth in-app updates via **Settings → Check for Updates**.
+- **Four Authentic Analogue Light Leak Film Presets (30 Total Built-In Presets):** Added a brand-new **Light Leaks** collection with four permanent, XMP-driven film presets — **Light Leak Daylight - Soft Amber Haze** (`Amber Haze`), **Light Leak Daylight - Sun Flare** (`Sun Flare`), **Light Leak Daylight - Golden Edge** (`Golden Edge`), and **Light Leak Night - Amber Torch** (`Amber Torch`).
+- **True Localized Radial & Linear Light Leak Rendering Engine:** Extended both the GPU AGSL live camera shader (API 33+, plus API 26–32 preview overlay) and the CPU full-resolution export/Photo Studio grading engine to evaluate Adobe XMP circular radial hotspots and linear directional stray-light washes using optical Screen blending in upright normalized photo coordinates.
+- **Vintage Polaroid Caption Font Styles:** Added a compact horizontal **Classic | Antique | Signature** font selector directly beneath the Polaroid Border Caption input in Photo Studio, bundling offline **Pinyon Script** (`Antique`) and **Mrs Saint Delafield** (`Signature`) alongside the preserved default **Classic** handwritten font (`Caveat`), with real-time preview, balanced anti-clipping typography, Undo/Redo history, and full-resolution export parity.
+- **Seamless Camera, Photo Studio, Polaroid & Export Parity:** Light leak masks stay strictly inside the photographic image area (never bleeding onto Polaroid frames, poster borders, typography, or watermarks), respond smoothly to Photo Studio's preset intensity slider, and preserve exact alignment across portrait, landscape, front-camera mirroring, and all 5 instant print formats.
+- **Seamless In-Place Upgrade from v1.3.2 / v1.3.3:** Signed with RetroGrade's permanent release keystore (`retrograde-release.jks`, alias `retrograde`) for smooth in-app updates via **Settings → Check for Updates**.
 
 ---
 
@@ -32,7 +32,7 @@ RetroGrade processes all camera photos, film presets, print frames, and edits **
 - **Native Instant Camera (CameraX + Camera2):** Live viewfinder with mechanical shutter curtains, circular orange shutter button, Universal Hybrid Optical & Digital Zoom Engine, native flash synchronization & warm screen-flash fallback, tap-to-focus, exposure compensation, self-timer (`OFF` / `3s` / `10s`), front selfie mirroring, and mechanical shutter audio & haptics.
 - **Dynamic Island Polaroid Ejection & Development:** Dynamically measures the device display cutout, expands the capsule overlay, and ejects each captured print. Shake your phone (accelerometer) to develop faster, tap **Skip**, and add handwritten border captions.
 - **Five Instant Print Formats:** Classic Polaroid, Mini Polaroid, Square Instant, Vertical Photo Strip (Single Shot & Triple Shot), and Standard Photograph (`3:4`, `4:3`, `9:16`, `1:1`).
-- **Complete Offline Photo Studio:** 26 curated analog film presets (Original, Polaroid & Instant, Professional 35mm, Vintage & Editorial, Night & Flash), 20 print & poster frames with custom border colours/thickness/texture, automatic RetroGrade Signature watermark, exposure/contrast/saturation/temperature/grain/vignette sliders, retro date stamp, crop & rotate, draggable stickers, text overlays, freehand brush drawing, and Undo/Redo.
+- **Complete Offline Photo Studio:** 30 curated analog film presets (Original, Polaroid & Instant, Professional 35mm, Vintage & Editorial, Night & Flash, and Light Leaks), 20 print & poster frames with custom border colours/thickness/texture, automatic RetroGrade Signature watermark, exposure/contrast/saturation/temperature/grain/vignette sliders, retro date stamp, crop & rotate, draggable stickers, text overlays, freehand brush drawing, and Undo/Redo.
 - **Paginated Local Gallery (Print Box):** Room-backed indexed pagination, newest/oldest sorting, favorites filter, pinch-to-zoom full-screen viewer, non-destructive re-editing, Android Share Sheet, and full-resolution export to `Pictures/RetroGrade` via MediaStore.
 - **Adaptive Performance Profiles:** Auto-detects device RAM with `Auto`, `Balanced`, `Performance`, and `Low Memory` modes in Settings while preserving full-resolution final prints.
 - **Camera Hardware Diagnostics:** Runtime Camera2 inspection of physical/logical lenses, focal lengths, OIS, RAW capability, and exportable hardware report.
@@ -41,7 +41,7 @@ RetroGrade processes all camera photos, film presets, print frames, and edits **
 
 ## Compatibility & App Details
 
-- **Current Version:** `v1.3.3` (`versionCode = 7`)
+- **Current Version:** `v1.3.4` (`versionCode = 8`)
 - **Minimum Android Version:** Android 8.0 Oreo (**API 26**)
 - **Target / Compile SDK:** Android API 36
 - **Application ID:** `com.aistudio.snapora.vxkrmp`
@@ -61,7 +61,7 @@ Earlier `v1.3.0` and `v1.3.1` GitHub testing releases were signed with ephemeral
 1. **Export/preserve your photos first:** Open RetroGrade's **Print Box** and export/save any prints you want to keep into device storage (`Pictures/RetroGrade`). Already-saved gallery images remain safe in shared storage.
 2. **Note your preferences:** Uninstalling removes app-private Print Box edit history, favorite presets, and Settings preferences.
 3. **Uninstall the older testing build manually** (RetroGrade will never uninstall itself automatically).
-4. **Install `RetroGrade.apk` (`v1.3.3`)** from GitHub Releases. Every release from `v1.3.2` onward uses the same permanent signing key so future updates install smoothly in place.
+4. **Install `RetroGrade.apk` (`v1.3.4`)** from GitHub Releases. Every release from `v1.3.2` onward uses the same permanent signing key so future updates install smoothly in place.
 
 ### First-Time Installation
 1. Open the [direct download link](https://github.com/GhostSquadron7/RetroGrade/releases/latest/download/RetroGrade.apk) in your phone's browser.
@@ -86,11 +86,11 @@ Earlier `v1.3.0` and `v1.3.1` GitHub testing releases were signed with ephemeral
 - Compiles Kotlin, runs Android Lint (`:app:lintDebug`), executes all JVM/Robolectric unit tests (`:app:testDebugUnitTest`), builds `RetroGrade.apk`, and uploads downloadable artifacts.
 
 ### Automatic GitHub Releases (`.github/workflows/android-release.yml`)
-Whenever a version tag starting with `v` is published (e.g., `v1.3.3`):
+Whenever a version tag starting with `v` is published (e.g., `v1.3.4`):
 
 ```bash
-git tag v1.3.3
-git push origin v1.3.3
+git tag v1.3.4
+git push origin v1.3.4
 ```
 
 GitHub Actions automatically:
@@ -136,6 +136,7 @@ keytool -list -v -keystore retrograde-release.jks -alias retrograde | grep "SHA2
 
 ## Version History
 
+- **`v1.3.4` (`versionCode 8`) — Analogue Light Leak Presets & Vintage Polaroid Caption Fonts:** Added the new **Light Leaks** collection with 4 XMP-powered film presets (**Soft Amber Haze**, **Sun Flare**, **Golden Edge**, **Amber Torch**) bringing the total to 30 built-in presets with localized radial & linear light leak rendering; added offline **Antique (Pinyon Script)** and **Signature (Mrs Saint Delafield)** Polaroid Border Caption fonts alongside default **Classic** inside Photo Studio with real-time preview, Undo/Redo, and export parity.
 - **`v1.3.3` (`versionCode 7`) — Premium Magazine & Cinematic Poster Frames + Smart Auto-Hide Preset Carousel:** Introduced the redesigned full-bleed `Magazine Cover` poster frame and matte-black light-leak `Film Poster` frame with bundled handwritten `Alex Brush` script and Signature-controlled centered branding; transformed the camera's Film Preset Carousel into a default-collapsed, 3-second inactivity auto-hiding dock with unobstructed adaptive zoom selector positioning below the live preview.
 - **`v1.3.2` (`versionCode 6`) — Permanent Release Signing & Seamless Updates:** Mandated permanent release signing (`assembleRelease`) in GitHub Actions with `apksigner` certificate-pin verification and `aapt2` manifest checks, removed debug-signed release fallbacks, added `signingCertSha256` to `update.json`, and enhanced in-app signing mismatch detection to stop repeated incompatible download prompts and show photo-safe migration guidance.
 - **`v1.3.1` (`versionCode 5`) — Seamless Camera & Autofocus Optimization:** Zero-rebind logical zoom switching, CameraDevice reuse on physical-stream switches, preview frame retention with atomic sensor color-norm staging, coalesced smooth hardware zoom glides, orientation/crop-aware tap-to-focus with real AF lock telemetry and bounded shutter AF readiness, close-up macro optimization in Smart Hybrid mode, OIS/EIS interference prevention, and centralized `CameraEngineState` lifecycle management.
@@ -152,7 +153,7 @@ Found an issue or device-specific camera quirk? Open an issue at [https://github
 
 Please include:
 1. Device model and Android version (e.g., Pixel 8, Android 15).
-2. RetroGrade version (e.g., `v1.3.3`).
+2. RetroGrade version (e.g., `v1.3.4`).
 3. Steps to reproduce and whether it happened on front or rear camera.
 
 ---

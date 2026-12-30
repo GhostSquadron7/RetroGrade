@@ -6,13 +6,22 @@ import kotlin.math.cos
 /**
  * Full-featured Adobe Lightroom / Camera Raw `.xmp` preset parser that translates
  * tonal controls, `ToneCurvePV2012` (master + per-channel RGB curves), HSL channel
- * adjustments, Split Toning / Color Grading, grain, vignette, and metadata into
- * RetroGrade's native [ColorGradingParams].
+ * adjustments, Split Toning / Color Grading, grain, vignette, localized
+ * `MaskGroupBasedCorrections` (`Mask/CircularGradient` radial hotspots and
+ * `Mask/Gradient` linear washes), and metadata into RetroGrade's native [ColorGradingParams].
  */
 object XmpPresetParser {
 
     private val attrRegex = Regex("""crs:([A-Za-z0-9_]+)="([^"]*)"""")
     private val curvePointRegex = Regex("""<rdf:li>\s*(-?\d+(?:\.\d+)?)\s*,\s*(-?\d+(?:\.\d+)?)\s*</rdf:li>""")
+    private val correctionBlockRegex = Regex(
+        """<rdf:Description\b([\s\S]*?)</rdf:Description>""",
+        setOf(RegexOption.IGNORE_CASE)
+    )
+    private val maskLiTagRegex = Regex(
+        """<rdf:li\b([^>]*?)/>""",
+        setOf(RegexOption.IGNORE_CASE)
+    )
 
     /**
      * Extracts `(name, description)` from `<crs:Name>` and `<crs:Description>` blocks if present.
@@ -24,10 +33,10 @@ object XmpPresetParser {
     }
 
     fun parseToGradingParams(xmpContent: String): ColorGradingParams {
-        val attrs = mutableMapOf<String, String>()
-        attrRegex.findAll(xmpContent).forEach { match ->
-            attrs[match.groupValues[1]] = match.groupValues[2]
-        }
+        // Isolate top-level global attributes before MaskGroupBasedCorrections so nested local
+        // mask attributes never overwrite global preset settings.
+        val globalSection = xmpContent.substringBefore("<crs:MaskGroupBasedCorrections")
+        val attrs = parseAttributes(globalSection)
 
         fun floatAttr(name: String, default: Float = 0f): Float =
             attrs[name]?.trim()?.toFloatOrNull() ?: default
@@ -170,6 +179,9 @@ object XmpPresetParser {
             0f
         }
 
+        // 9. Localized MaskGroupBasedCorrections (Radial hotspot + Linear wash light leak masks)
+        val (radialLeak, linearLeak) = parseMaskGroupBasedCorrections(xmpContent)
+
         return ColorGradingParams(
             exposure = exposure,
             contrast = contrast,
@@ -198,8 +210,115 @@ object XmpPresetParser {
             m21 = if (convertToGray) 0f else m21,
             m22 = if (convertToGray) 1f else m22,
             monochromeAmount = if (convertToGray) 1f else 0f,
-            sepiaAmount = sepiaAmount
+            sepiaAmount = sepiaAmount,
+            radialLeak = radialLeak,
+            linearLeak = linearLeak
         )
+    }
+
+    /**
+     * Parses Adobe Camera Raw `<crs:MaskGroupBasedCorrections>` containing active
+     * `Mask/CircularGradient` (radial hotspot) and `Mask/Gradient` (linear gradient wash) masks.
+     */
+    fun parseMaskGroupBasedCorrections(
+        xmpContent: String
+    ): Pair<LightLeakRadialMask, LightLeakLinearMask> {
+        val openTag = "<crs:MaskGroupBasedCorrections>"
+        val closeTag = "</crs:MaskGroupBasedCorrections>"
+        val start = xmpContent.indexOf(openTag)
+        if (start < 0) return LightLeakRadialMask.NONE to LightLeakLinearMask.NONE
+        val end = xmpContent.indexOf(closeTag, start)
+        if (end < 0) return LightLeakRadialMask.NONE to LightLeakLinearMask.NONE
+        val block = xmpContent.substring(start + openTag.length, end)
+
+        var parsedRadial = LightLeakRadialMask.NONE
+        var parsedLinear = LightLeakLinearMask.NONE
+
+        correctionBlockRegex.findAll(block).forEach { corrMatch ->
+            val corrBody = corrMatch.groupValues[1]
+            val corrHeader = corrBody.substringBefore("<crs:CorrectionMasks")
+            val corrAttrs = parseAttributes(corrHeader)
+            val isCorrectionActive = corrAttrs["CorrectionActive"]?.equals("false", ignoreCase = true) != true
+            if (!isCorrectionActive) return@forEach
+
+            val amount = corrAttrs["CorrectionAmount"]?.toFloatOrNull() ?: 1f
+            val toningHue = corrAttrs["LocalToningHue"]?.toFloatOrNull() ?: 35f
+            val toningSat = (corrAttrs["LocalToningSaturation"]?.toFloatOrNull() ?: 0f).coerceIn(0f, 1f)
+            val localExposure = corrAttrs["LocalExposure2012"]?.toFloatOrNull()
+                ?: corrAttrs["LocalExposure"]?.toFloatOrNull()
+                ?: 0f
+            val localTemp = (corrAttrs["LocalTemperature"]?.toFloatOrNull() ?: 0f).coerceIn(-1f, 1f)
+            val localTint = (corrAttrs["LocalTint"]?.toFloatOrNull() ?: 0f).coerceIn(-1f, 1f)
+
+            val masksSection = corrBody.substringAfter("<crs:CorrectionMasks>", "")
+            if (masksSection.isEmpty()) return@forEach
+
+            maskLiTagRegex.findAll(masksSection).forEach { maskMatch ->
+                val maskAttrs = parseAttributes(maskMatch.groupValues[1])
+                val maskActive = maskAttrs["MaskActive"]?.equals("false", ignoreCase = true) != true
+                if (!maskActive) return@forEach
+
+                val what = maskAttrs["What"].orEmpty()
+                val inverted = maskAttrs["MaskInverted"]?.equals("true", ignoreCase = true) == true
+                val maskValue = (maskAttrs["MaskValue"]?.toFloatOrNull() ?: 1f).coerceIn(0f, 1f)
+
+                when (what) {
+                    "Mask/CircularGradient" -> {
+                        if (!parsedRadial.isEffectivelyActive) {
+                            parsedRadial = LightLeakRadialMask(
+                                active = true,
+                                top = maskAttrs["Top"]?.toFloatOrNull() ?: 0f,
+                                left = maskAttrs["Left"]?.toFloatOrNull() ?: 0f,
+                                bottom = maskAttrs["Bottom"]?.toFloatOrNull() ?: 1f,
+                                right = maskAttrs["Right"]?.toFloatOrNull() ?: 1f,
+                                angleDegrees = maskAttrs["Angle"]?.toFloatOrNull() ?: 0f,
+                                midpoint = (maskAttrs["Midpoint"]?.toFloatOrNull() ?: 50f).coerceIn(0f, 100f),
+                                roundness = (maskAttrs["Roundness"]?.toFloatOrNull() ?: 0f).coerceIn(-100f, 100f),
+                                feather = (maskAttrs["Feather"]?.toFloatOrNull() ?: 85f).coerceIn(0f, 100f),
+                                inverted = inverted,
+                                maskValue = maskValue,
+                                toningHueDeg = toningHue,
+                                toningSaturation = toningSat,
+                                localExposure = localExposure,
+                                localTemperature = localTemp,
+                                localTint = localTint,
+                                correctionAmount = amount
+                            )
+                        }
+                    }
+
+                    "Mask/Gradient" -> {
+                        if (!parsedLinear.isEffectivelyActive) {
+                            parsedLinear = LightLeakLinearMask(
+                                active = true,
+                                zeroX = maskAttrs["ZeroX"]?.toFloatOrNull() ?: 0.5f,
+                                zeroY = maskAttrs["ZeroY"]?.toFloatOrNull() ?: 0.5f,
+                                fullX = maskAttrs["FullX"]?.toFloatOrNull() ?: 1.0f,
+                                fullY = maskAttrs["FullY"]?.toFloatOrNull() ?: 0.5f,
+                                inverted = inverted,
+                                maskValue = maskValue,
+                                toningHueDeg = toningHue,
+                                toningSaturation = toningSat,
+                                localExposure = localExposure,
+                                localTemperature = localTemp,
+                                localTint = localTint,
+                                correctionAmount = amount
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        return parsedRadial to parsedLinear
+    }
+
+    private fun parseAttributes(segment: String): Map<String, String> {
+        val attrs = mutableMapOf<String, String>()
+        attrRegex.findAll(segment).forEach { match ->
+            attrs[match.groupValues[1]] = match.groupValues[2]
+        }
+        return attrs
     }
 
     private fun parseToneCurve(xmpContent: String, tagName: String): List<Pair<Float, Float>> {

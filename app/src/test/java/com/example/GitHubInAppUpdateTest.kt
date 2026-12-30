@@ -703,41 +703,41 @@ class GitHubInAppUpdateTest {
     }
 
     @Test
-    fun v133ReleaseMetadataAndApplicationIdPreserveUpgradeCompatibility() {
-        assertEquals("1.3.3", BuildConfig.VERSION_NAME)
-        assertEquals(7, BuildConfig.VERSION_CODE)
+    fun v134ReleaseMetadataAndApplicationIdPreserveUpgradeCompatibility() {
+        assertEquals("1.3.4", BuildConfig.VERSION_NAME)
+        assertEquals(8, BuildConfig.VERSION_CODE)
         assertEquals(UpdateConstants.EXPECTED_APPLICATION_ID, BuildConfig.APPLICATION_ID)
         assertEquals("com.aistudio.snapora.vxkrmp", BuildConfig.APPLICATION_ID)
 
-        // v1.3.2 (code 6) -> v1.3.3 (code 7) is a valid in-place upgrade
+        // v1.3.3 (code 7) -> v1.3.4 (code 8) is a valid in-place upgrade
         assertTrue(
             VersionComparator.isUpdateAvailable(
-                installedVersionName = "1.3.2",
-                installedVersionCode = 6L,
-                remoteVersionName = "v1.3.3",
-                remoteVersionCode = 7L,
+                installedVersionName = "1.3.3",
+                installedVersionCode = 7L,
+                remoteVersionName = "v1.3.4",
+                remoteVersionCode = 8L,
                 isDraft = false,
                 isPrerelease = false
             )
         )
-        // v1.3.3 (code 7) -> v1.3.3 (code 7) is already up to date
+        // v1.3.4 (code 8) -> v1.3.4 (code 8) is already up to date
+        assertFalse(
+            VersionComparator.isUpdateAvailable(
+                installedVersionName = BuildConfig.VERSION_NAME,
+                installedVersionCode = BuildConfig.VERSION_CODE.toLong(),
+                remoteVersionName = "v1.3.4",
+                remoteVersionCode = 8L,
+                isDraft = false,
+                isPrerelease = false
+            )
+        )
+        // v1.3.4 (code 8) -> v1.3.3 (code 7) downgrade is strictly blocked
         assertFalse(
             VersionComparator.isUpdateAvailable(
                 installedVersionName = BuildConfig.VERSION_NAME,
                 installedVersionCode = BuildConfig.VERSION_CODE.toLong(),
                 remoteVersionName = "v1.3.3",
                 remoteVersionCode = 7L,
-                isDraft = false,
-                isPrerelease = false
-            )
-        )
-        // v1.3.3 (code 7) -> v1.3.2 (code 6) downgrade is strictly blocked
-        assertFalse(
-            VersionComparator.isUpdateAvailable(
-                installedVersionName = BuildConfig.VERSION_NAME,
-                installedVersionCode = BuildConfig.VERSION_CODE.toLong(),
-                remoteVersionName = "v1.3.2",
-                remoteVersionCode = 6L,
                 isDraft = false,
                 isPrerelease = false
             )

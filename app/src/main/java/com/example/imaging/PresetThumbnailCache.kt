@@ -21,8 +21,8 @@ import kotlinx.coroutines.withContext
  */
 class PresetThumbnailCache(private val context: Context) {
 
-    // Bounded to ~2.5 MB max (112x112 ARGB_8888 ≈ 50 KB -> comfortably holds all 26 curated thumbnails lazily on demand)
-    private val cache = object : LruCache<String, Bitmap>(2560) {
+    // Bounded to ~3 MB max (112x112 ARGB_8888 ≈ 50 KB -> comfortably holds all 30 built-in thumbnails lazily on demand)
+    private val cache = object : LruCache<String, Bitmap>(3072) {
         override fun sizeOf(key: String, value: Bitmap): Int = (value.byteCount / 1024).coerceAtLeast(1)
     }
 

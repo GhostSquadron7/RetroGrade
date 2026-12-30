@@ -18,6 +18,7 @@ import androidx.core.graphics.createBitmap
 import androidx.core.graphics.get
 import androidx.core.graphics.withClip
 import com.example.R
+import com.example.data.model.CaptionFontStyle
 import com.example.data.model.PhotoEditState
 import com.example.data.model.PhotoFormat
 import java.text.SimpleDateFormat
@@ -65,6 +66,20 @@ class PrintFrameRenderer(private val context: Context) {
 
     private val handwritingTypeface: Typeface by lazy {
         ResourcesCompat.getFont(context, R.font.caveat) ?: Typeface.SERIF
+    }
+
+    private val antiqueCaptionTypeface: Typeface by lazy {
+        ResourcesCompat.getFont(context, R.font.pinyon_script) ?: handwritingTypeface
+    }
+
+    private val signatureCaptionTypeface: Typeface by lazy {
+        ResourcesCompat.getFont(context, R.font.mrs_saint_delafield) ?: handwritingTypeface
+    }
+
+    internal fun resolveCaptionTypeface(fontStyle: CaptionFontStyle): Typeface = when (fontStyle) {
+        CaptionFontStyle.CLASSIC -> handwritingTypeface
+        CaptionFontStyle.ANTIQUE -> antiqueCaptionTypeface
+        CaptionFontStyle.SIGNATURE -> signatureCaptionTypeface
     }
 
     private val brandPlayfairBoldTypeface: Typeface by lazy {
@@ -512,9 +527,15 @@ class PrintFrameRenderer(private val context: Context) {
 
             if (effectiveCaption.isNotEmpty() && bottomAreaHeight > 12f) {
                 val captionAreaHeight = (bottomAreaHeight - signatureBandHeight).coerceAtLeast(bottomAreaHeight * 0.50f)
+                val effectiveFontStyle = if (rawCaption.isNotEmpty()) {
+                    editState.captionFontStyle
+                } else {
+                    CaptionFontStyle.CLASSIC
+                }
                 drawHandwrittenCaption(
                     canvas = this,
                     caption = effectiveCaption,
+                    fontStyle = effectiveFontStyle,
                     inkColorArgb = inkColor,
                     areaLeft = areaLeft,
                     areaTop = bottomContentTop,
@@ -770,6 +791,7 @@ class PrintFrameRenderer(private val context: Context) {
     private fun drawHandwrittenCaption(
         canvas: Canvas,
         caption: String,
+        fontStyle: CaptionFontStyle,
         inkColorArgb: Int,
         areaLeft: Float,
         areaTop: Float,
@@ -777,25 +799,115 @@ class PrintFrameRenderer(private val context: Context) {
         areaHeight: Float,
         shiftLeftForPostcardStamp: Boolean
     ) {
+        if (caption.isBlank() || areaWidth <= 2f || areaHeight <= 2f) return
+
+        // Scale min/max bounds proportionally with areaHeight so high-resolution exports (2000-2400px)
+        // preserve the exact visual proportion seen in EditorCanvasPreview, while small thumbnails
+        // can shrink cleanly without overflowing narrow borders.
+        val effectiveMinSize = min(fontStyle.minTextSizePx, max(6f, areaHeight * 0.14f))
+        val effectiveMaxSize = max(
+            fontStyle.maxTextSizePx,
+            areaHeight * 0.62f * fontStyle.opticalScaleFactor
+        )
+        val initialSize = (areaHeight * 0.44f * fontStyle.opticalScaleFactor)
+            .coerceIn(effectiveMinSize, effectiveMaxSize)
+
         val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            typeface = handwritingTypeface
+            typeface = resolveCaptionTypeface(fontStyle)
             color = inkColorArgb
             textAlign = Paint.Align.CENTER
-            textSize = (areaHeight * 0.44f).coerceIn(14f, 108f)
+            textSize = initialSize
         }
-        val maxW = if (shiftLeftForPostcardStamp) areaWidth * 0.72f else areaWidth * 0.90f
-        while (paint.measureText(caption) > maxW && paint.textSize > 12f) {
-            paint.textSize -= 1.5f
+
+        val bounds = Rect()
+        val maxW = if (shiftLeftForPostcardStamp) {
+            areaWidth * min(0.72f, fontStyle.horizontalFitRatio)
+        } else {
+            areaWidth * fontStyle.horizontalFitRatio
         }
-        val cx = if (shiftLeftForPostcardStamp) {
+
+        if (fontStyle == CaptionFontStyle.CLASSIC) {
+            // Preserve the original Classic Caveat look & proportions identically across preview and export
+            val maxClassicH = (areaHeight * fontStyle.maxHeightOccupancyRatio).coerceAtLeast(6f)
+            paint.getTextBounds(caption, 0, caption.length, bounds)
+            while (paint.textSize > effectiveMinSize) {
+                val fitsW = paint.measureText(caption) <= maxW
+                val fitsH = bounds.height().toFloat() <= maxClassicH
+                if (fitsW && fitsH) break
+                val step = max(1f, paint.textSize * 0.04f)
+                paint.textSize = (paint.textSize - step).coerceAtLeast(effectiveMinSize)
+                paint.getTextBounds(caption, 0, caption.length, bounds)
+            }
+            val cx = if (shiftLeftForPostcardStamp) {
+                areaLeft + areaWidth * 0.44f
+            } else {
+                areaLeft + areaWidth * 0.50f
+            }
+            val cy = areaTop + areaHeight * 0.54f
+            val baselineY = if (bounds.isEmpty) {
+                cy - (paint.ascent() + paint.descent()) * 0.5f
+            } else {
+                cy - bounds.exactCenterY()
+            }
+            canvas.withClip(areaLeft, areaTop, areaLeft + areaWidth, areaTop + areaHeight) {
+                drawText(caption, cx, baselineY, paint)
+            }
+            return
+        }
+
+        // For ornamental calligraphic scripts (Pinyon Script / Mrs Saint Delafield), fit against BOTH
+        // glyph advance width + inked bounding width and vertical ascender/descender height so decorative
+        // capitals and deep descender loops never clip or collide with the photo or bottom border.
+        val maxH = (areaHeight * fontStyle.maxHeightOccupancyRatio).coerceAtLeast(6f)
+        paint.getTextBounds(caption, 0, caption.length, bounds)
+        while (paint.textSize > effectiveMinSize) {
+            val inkWidth = max(paint.measureText(caption), bounds.width().toFloat())
+            val inkHeight = bounds.height().toFloat()
+            if (inkWidth <= maxW && inkHeight <= maxH) break
+            val step = max(1f, paint.textSize * 0.04f)
+            paint.textSize = (paint.textSize - step).coerceAtLeast(effectiveMinSize)
+            paint.getTextBounds(caption, 0, caption.length, bounds)
+        }
+
+        val targetCx = if (shiftLeftForPostcardStamp) {
             areaLeft + areaWidth * 0.44f
         } else {
             areaLeft + areaWidth * 0.50f
         }
+        val safePadX = (areaWidth * 0.03f).coerceAtLeast(2f)
+        val advanceHalf = paint.measureText(caption) * 0.5f
+        val leftExtentFromCenter = max(advanceHalf, advanceHalf - bounds.left)
+        val rightExtentFromCenter = max(advanceHalf, bounds.right - advanceHalf)
+        val minCx = areaLeft + safePadX + leftExtentFromCenter
+        val maxCx = areaLeft + areaWidth - safePadX - rightExtentFromCenter
+        val cx = if (minCx <= maxCx) targetCx.coerceIn(minCx, maxCx) else targetCx
+
         val cy = areaTop + areaHeight * 0.54f
-        val bounds = Rect()
-        paint.getTextBounds(caption, 0, caption.length, bounds)
-        canvas.drawText(caption, cx, cy - bounds.exactCenterY(), paint)
+        var baselineY = if (bounds.isEmpty) {
+            cy - (paint.ascent() + paint.descent()) * 0.5f
+        } else {
+            cy - bounds.exactCenterY()
+        }
+        val safePadY = (areaHeight * 0.07f).coerceAtLeast(1.5f)
+        val minTop = areaTop + safePadY
+        val maxBottom = areaTop + areaHeight - safePadY
+        if (!bounds.isEmpty) {
+            val availableBandH = (maxBottom - minTop).coerceAtLeast(1f)
+            if (bounds.height() <= availableBandH) {
+                if (baselineY + bounds.top < minTop) {
+                    baselineY += (minTop - (baselineY + bounds.top))
+                }
+                if (baselineY + bounds.bottom > maxBottom) {
+                    baselineY -= ((baselineY + bounds.bottom) - maxBottom)
+                }
+            } else {
+                // Degenerate tiny strip: center ink cleanly inside the caption band
+                baselineY = (minTop + maxBottom) * 0.5f - bounds.exactCenterY()
+            }
+        }
+        canvas.withClip(areaLeft, areaTop, areaLeft + areaWidth, areaTop + areaHeight) {
+            drawText(caption, cx, baselineY, paint)
+        }
     }
 
     private fun drawFrameDecorations(

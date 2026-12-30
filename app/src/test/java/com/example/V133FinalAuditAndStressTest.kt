@@ -149,7 +149,7 @@ class V133FinalAuditAndStressTest {
         val state = PresetCarouselAutoHideState(initialExpanded = false)
         val thumbCache = PresetThumbnailCache(app)
         val allPresets = PresetRegistry.allPresets
-        assertEquals("RetroGrade must expose all 26 film presets", 26, allPresets.size)
+        assertEquals("RetroGrade must expose all 30 film presets", 30, allPresets.size)
         var selectedPreset by mutableStateOf(allPresets.first())
 
         composeTestRule.mainClock.autoAdvance = false

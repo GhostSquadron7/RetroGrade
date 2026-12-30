@@ -21,7 +21,8 @@ enum class PresetCategory(
     CINEMATIC("Cinematic", "Cinematic"),
     BLACK_AND_WHITE("Black & White", "B&W"),
     WARM_TONES("Warm Tones", "Warm"),
-    COOL_TONES("Cool Tones", "Cool");
+    COOL_TONES("Cool Tones", "Cool"),
+    LIGHT_LEAKS("Light Leaks", "Light Leaks");
 
     companion object {
         val smartCollections: List<PresetCategory> = entries.filter { it.isSmartCollection }

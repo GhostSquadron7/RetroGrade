@@ -20,10 +20,14 @@ import androidx.camera.core.Preview
 import androidx.camera.core.SurfaceOrientedMeteringPointFactory
 import androidx.camera.core.SurfaceRequest
 import androidx.core.content.ContextCompat
+import com.example.imaging.AnalogGradingEngine
 import com.example.preset.ColorGradingParams
+import kotlin.math.PI
 import kotlin.math.abs
+import kotlin.math.cos
 import kotlin.math.max
 import kotlin.math.pow
+import kotlin.math.sin
 
 /**
  * Hardware-accelerated real-time camera preview supporting BOTH:
@@ -54,6 +58,10 @@ class LiveFilterCameraView @JvmOverloads constructor(
     )
 
     var onGlInitializationFailed: (() -> Unit)? = null
+    var onAgslAvailabilityChanged: ((Boolean) -> Unit)? = null
+
+    /** True while Android 13+ AGSL RuntimeShader is actively rendering live film grading & light leaks. */
+    val isAgslActive: Boolean get() = agslSupported
 
     private var currentSurfaceTexture: SurfaceTexture? = null
     private var activeSurface: Surface? = null
@@ -125,6 +133,7 @@ class LiveFilterCameraView @JvmOverloads constructor(
         val shader = runCatching { RuntimeShader(AGSL_FILM_SHADER) }.getOrNull()
         agslShader = shader
         agslSupported = shader != null
+        onAgslAvailabilityChanged?.invoke(agslSupported)
     }
 
     /**
@@ -581,11 +590,61 @@ class LiveFilterCameraView @JvmOverloads constructor(
             shader.setFloatUniform("uBwWeights", g.bwWeightR, g.bwWeightG, g.bwWeightB)
             shader.setFloatUniform("uSepiaAmount", g.sepiaAmount)
             shader.setFloatUniform("uGrainSeed", grainSeed)
+
+            // Spatially varying XMP Linear Gradient Light Leak Wash uniforms
+            val lin = g.linearLeak
+            if (lin.isEffectivelyActive) {
+                val vx = lin.fullX - lin.zeroX
+                val vy = lin.fullY - lin.zeroY
+                val invLenSq = 1f / max(vx * vx + vy * vy, 0.0001f)
+                val (lr, lg, lb) = AnalogGradingEngine.hueDegreesToRgb(lin.toningHueDeg)
+                shader.setFloatUniform("uLinGeom", lin.zeroX, lin.zeroY, vx * invLenSq, vy * invLenSq)
+                shader.setFloatUniform("uLinColor", lr, lg, lb, lin.effectiveStrength)
+                shader.setFloatUniform("uLinOptics", lin.toningSaturation, lin.localExposure, lin.localTemperature, lin.localTint)
+            } else {
+                shader.setFloatUniform("uLinGeom", 0f, 0f, 1f, 0f)
+                shader.setFloatUniform("uLinColor", 0f, 0f, 0f, 0f)
+                shader.setFloatUniform("uLinOptics", 0f, 0f, 0f, 0f)
+            }
+
+            // Spatially varying XMP Radial Gradient Light Leak Hotspot uniforms
+            val rad = g.radialLeak
+            if (rad.isEffectivelyActive) {
+                val cx = (rad.left + rad.right) * 0.5f
+                val cy = (rad.top + rad.bottom) * 0.5f
+                val invRx = 1f / max(abs(rad.right - rad.left) * 0.5f, 0.001f)
+                val invRy = 1f / max(abs(rad.bottom - rad.top) * 0.5f, 0.001f)
+                val angleRad = -rad.angleDegrees * (PI.toFloat() / 180f)
+                val f = (rad.feather / 100f).coerceIn(0.01f, 1f)
+                val inner = max(0f, 1f - f)
+                val invSpan = 1f / max((1f + f * 0.45f) - inner, 0.001f)
+                val (rr, rg, rb) = AnalogGradingEngine.hueDegreesToRgb(rad.toningHueDeg)
+                shader.setFloatUniform("uRadBounds", cx, cy, invRx, invRy)
+                shader.setFloatUniform("uRadShape", cos(angleRad), sin(angleRad), inner, invSpan)
+                shader.setFloatUniform("uRadColor", rr, rg, rb, rad.effectiveStrength)
+                shader.setFloatUniform("uRadOptics", rad.toningSaturation, rad.localExposure, rad.localTemperature, rad.localTint)
+            } else {
+                shader.setFloatUniform("uRadBounds", 0.5f, 0.5f, 1f, 1f)
+                shader.setFloatUniform("uRadShape", 1f, 0f, 0f, 1f)
+                shader.setFloatUniform("uRadColor", 0f, 0f, 0f, 0f)
+                shader.setFloatUniform("uRadOptics", 0f, 0f, 0f, 0f)
+            }
+            shader.setFloatUniform(
+                "uMaskInvertFlags",
+                if (rad.inverted) 1f else 0f,
+                if (lin.inverted) 1f else 0f
+            )
+
             setRenderEffect(RenderEffect.createRuntimeShaderEffect(shader, "contents"))
             true
         }.getOrElse {
-            agslSupported = false
-            agslShader = null
+            if (agslSupported) {
+                agslSupported = false
+                agslShader = null
+                onAgslAvailabilityChanged?.invoke(false)
+            } else {
+                agslShader = null
+            }
             false
         }
     }
@@ -684,13 +743,43 @@ class LiveFilterCameraView @JvmOverloads constructor(
             abs(a.saturation - b.saturation) < eps &&
             abs(a.temperature - b.temperature) < eps &&
             abs(a.tint - b.tint) < eps &&
+            abs(a.highlights - b.highlights) < eps &&
+            abs(a.shadows - b.shadows) < eps &&
             abs(a.fade - b.fade) < eps &&
             abs(a.grain - b.grain) < eps &&
             abs(a.vignette - b.vignette) < eps &&
+            abs(a.shadowTintR - b.shadowTintR) < eps &&
+            abs(a.shadowTintG - b.shadowTintG) < eps &&
+            abs(a.shadowTintB - b.shadowTintB) < eps &&
+            abs(a.highlightTintR - b.highlightTintR) < eps &&
+            abs(a.highlightTintG - b.highlightTintG) < eps &&
+            abs(a.highlightTintB - b.highlightTintB) < eps &&
             abs(a.monochromeAmount - b.monochromeAmount) < eps &&
             abs(a.sepiaAmount - b.sepiaAmount) < eps &&
             abs(a.m00 - b.m00) < eps &&
-            abs(a.m22 - b.m22) < eps
+            abs(a.m22 - b.m22) < eps &&
+            abs(a.radialLeak.effectiveStrength - b.radialLeak.effectiveStrength) < eps &&
+            abs(a.radialLeak.left - b.radialLeak.left) < eps &&
+            abs(a.radialLeak.top - b.radialLeak.top) < eps &&
+            abs(a.radialLeak.right - b.radialLeak.right) < eps &&
+            abs(a.radialLeak.bottom - b.radialLeak.bottom) < eps &&
+            abs(a.radialLeak.angleDegrees - b.radialLeak.angleDegrees) < 0.4f &&
+            abs(a.radialLeak.feather - b.radialLeak.feather) < 0.5f &&
+            abs(a.radialLeak.toningHueDeg - b.radialLeak.toningHueDeg) < 0.4f &&
+            abs(a.radialLeak.toningSaturation - b.radialLeak.toningSaturation) < eps &&
+            abs(a.radialLeak.localExposure - b.radialLeak.localExposure) < eps &&
+            abs(a.radialLeak.localTemperature - b.radialLeak.localTemperature) < eps &&
+            abs(a.radialLeak.localTint - b.radialLeak.localTint) < eps &&
+            abs(a.linearLeak.effectiveStrength - b.linearLeak.effectiveStrength) < eps &&
+            abs(a.linearLeak.fullX - b.linearLeak.fullX) < eps &&
+            abs(a.linearLeak.fullY - b.linearLeak.fullY) < eps &&
+            abs(a.linearLeak.zeroX - b.linearLeak.zeroX) < eps &&
+            abs(a.linearLeak.zeroY - b.linearLeak.zeroY) < eps &&
+            abs(a.linearLeak.toningHueDeg - b.linearLeak.toningHueDeg) < 0.4f &&
+            abs(a.linearLeak.toningSaturation - b.linearLeak.toningSaturation) < eps &&
+            abs(a.linearLeak.localExposure - b.linearLeak.localExposure) < eps &&
+            abs(a.linearLeak.localTemperature - b.linearLeak.localTemperature) < eps &&
+            abs(a.linearLeak.localTint - b.linearLeak.localTint) < eps
     }
 
     private fun runOnUiThread(block: () -> Unit) {
@@ -734,9 +823,40 @@ class LiveFilterCameraView @JvmOverloads constructor(
             uniform float3 uBwWeights;
             uniform float uSepiaAmount;
             uniform float uGrainSeed;
+            uniform float4 uLinGeom;
+            uniform float4 uLinColor;
+            uniform float4 uLinOptics;
+            uniform float4 uRadBounds;
+            uniform float4 uRadShape;
+            uniform float4 uRadColor;
+            uniform float4 uRadOptics;
+            uniform float2 uMaskInvertFlags;
 
             float randNoise(float2 co) {
                 return fract(sin(dot(co, float2(12.9898, 78.233))) * 43758.5453);
+            }
+
+            float3 applyLightLeakOptical(float3 baseRgb, float w, float3 leakRgb, float4 optics) {
+                float toningSat = optics.x;
+                float localExp = optics.y;
+                float localTemp = optics.z;
+                float localTint = optics.w;
+
+                float expMul = exp2(localExp * w * 0.72);
+                float3 c = baseRgb * expMul;
+                c.r += (localTemp * 0.11 + localTint * 0.035) * w;
+                c.g += (localTemp * 0.025 - localTint * 0.045) * w;
+                c.b += (-localTemp * 0.095 + localTint * 0.025) * w;
+
+                float expPos = max(localExp, 0.0);
+                float coreBloom = smoothstep(0.42, 1.0, w) * expPos * toningSat;
+                float bloomMix = clamp(coreBloom * 1.45, 0.0, 0.62);
+                float3 lightRgb = mix(leakRgb, float3(1.0, 0.93, 0.74), bloomMix);
+
+                float screenOp = clamp(w * toningSat * (0.46 + expPos * 0.78), 0.0, 0.92);
+                float3 stray = lightRgb * screenOp;
+                float3 clamped = clamp(c, 0.0, 1.0);
+                return clamp(clamped + stray - clamped * stray, 0.0, 1.0);
             }
 
             half4 main(float2 fragCoord) {
@@ -808,6 +928,39 @@ class LiveFilterCameraView @JvmOverloads constructor(
                 // 9. Analog Film Matte Fade (lifted black point)
                 float fadeFloor = clamp(uFade, 0.0, 1.0) * 0.18;
                 rgb = rgb * (1.0 - fadeFloor) + float3(fadeFloor);
+
+                // 9b. Spatially varying XMP Linear Gradient Light Leak Wash
+                if (uLinColor.w > 0.001) {
+                    float proj = clamp(
+                        (screenUv.x - uLinGeom.x) * uLinGeom.z + (screenUv.y - uLinGeom.y) * uLinGeom.w,
+                        0.0,
+                        1.0
+                    );
+                    float lw = proj * proj * (3.0 - 2.0 * proj);
+                    if (uMaskInvertFlags.y > 0.5) lw = 1.0 - lw;
+                    lw = clamp(lw * uLinColor.w, 0.0, 1.5);
+                    if (lw > 0.001) {
+                        rgb = applyLightLeakOptical(rgb, lw, uLinColor.rgb, uLinOptics);
+                    }
+                }
+
+                // 9c. Spatially varying XMP Radial Gradient Light Leak Hotspot
+                if (uRadColor.w > 0.001) {
+                    float2 d = screenUv - uRadBounds.xy;
+                    float2 local = float2(
+                        (d.x * uRadShape.x - d.y * uRadShape.y) * uRadBounds.z,
+                        (d.x * uRadShape.y + d.y * uRadShape.x) * uRadBounds.w
+                    );
+                    float dist = length(local);
+                    float t = clamp((dist - uRadShape.z) * uRadShape.w, 0.0, 1.0);
+                    float s = 1.0 - (t * t * (3.0 - 2.0 * t));
+                    float rw = s * (0.78 + 0.22 * s);
+                    if (uMaskInvertFlags.x > 0.5) rw = 1.0 - rw;
+                    rw = clamp(rw * uRadColor.w, 0.0, 1.5);
+                    if (rw > 0.001) {
+                        rgb = applyLightLeakOptical(rgb, rw, uRadColor.rgb, uRadOptics);
+                    }
+                }
 
                 // 10. Subtle Organic Analog Film Grain
                 if (uGrain > 0.01) {

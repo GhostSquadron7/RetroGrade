@@ -26,6 +26,14 @@ val CaveatHandwritingFamily = FontFamily(
     Font(R.font.caveat, FontWeight.SemiBold)
 )
 
+val PinyonScriptCaptionFamily = FontFamily(
+    Font(R.font.pinyon_script, FontWeight.Normal)
+)
+
+val MrsSaintDelafieldCaptionFamily = FontFamily(
+    Font(R.font.mrs_saint_delafield, FontWeight.Normal)
+)
+
 val JetBrainsMonoFamily = FontFamily(
     Font(R.font.jetbrains_mono, FontWeight.Normal),
     Font(R.font.jetbrains_mono, FontWeight.Medium)

@@ -105,6 +105,7 @@ data class PhotoEditState(
     val format: PhotoFormat = PhotoFormat.SQUARE_INSTANT,
     val frameStyle: PolaroidFrameStyle = PolaroidFrameStyle.CLASSIC_WHITE,
     val caption: String = "",
+    val captionFontStyle: CaptionFontStyle = CaptionFontStyle.CLASSIC,
     val showDateStamp: Boolean = true,
     val rotationDegrees: Int = 0,    // 0, 90, 180, 270
     val cropPreset: CropPreset = CropPreset.ORIGINAL,
@@ -189,6 +190,7 @@ data class PhotoEditState(
         obj.put("format", format.name)
         obj.put("frameStyle", frameStyle.name)
         obj.put("caption", caption)
+        obj.put("captionFont", captionFontStyle.id)
         obj.put("showDateStamp", showDateStamp)
         obj.put("rotationDegrees", rotationDegrees)
         obj.put("cropPreset", cropPreset.name)
@@ -457,6 +459,10 @@ data class PhotoEditState(
                     format = PhotoFormat.fromName(obj.optString("format", defaults.format.name)),
                     frameStyle = parsedFrameStyle,
                     caption = obj.optString("caption", fallbackCaption),
+                    captionFontStyle = CaptionFontStyle.fromId(
+                        if (obj.has("captionFont")) obj.optString("captionFont", CaptionFontStyle.CLASSIC.id)
+                        else null
+                    ),
                     showDateStamp = obj.optBoolean("showDateStamp", true),
                     rotationDegrees = obj.optInt("rotationDegrees", 0),
                     cropPreset = CropPreset.fromName(obj.optString("cropPreset", CropPreset.ORIGINAL.name)),

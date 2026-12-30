@@ -54,7 +54,11 @@ class PresetCurationTest {
         "disposable_camera" to "Disposable Camera",
         "vintage_flash" to "Vintage Flash",
         "tokyo_nights" to "Tokyo Nights",
-        "midnight_blue" to "Midnight Blue"
+        "midnight_blue" to "Midnight Blue",
+        "light_leak_soft_amber_haze" to "Light Leak Daylight - Soft Amber Haze",
+        "light_leak_sun_flare" to "Light Leak Daylight - Sun Flare",
+        "light_leak_golden_edge" to "Light Leak Daylight - Golden Edge",
+        "light_leak_amber_torch" to "Light Leak Night - Amber Torch"
     )
 
     private val removedPresetIds = listOf(
@@ -76,9 +80,9 @@ class PresetCurationTest {
     )
 
     @Test
-    fun presetRegistry_containsExact26PresetsInExactCuratedOrder_andZeroRemovedPresets() {
+    fun presetRegistry_containsExact30PresetsInExactCuratedOrder_andZeroRemovedPresets() {
         val all = PresetRegistry.allPresets
-        assertEquals(26, all.size)
+        assertEquals(30, all.size)
         assertEquals(expectedCuratedOrder, all.map { it.id to it.name })
 
         // None of the 15 removed presets may appear in allPresets, isActivePresetId, categories, or search

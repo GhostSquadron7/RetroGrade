@@ -46,6 +46,11 @@
     <string name="editor_undo_cd">Undo</string>
     <string name="editor_redo_cd">Redo</string>
     <string name="editor_reset">Reset</string>
+    <string name="editor_caption_font_sample">Aa</string>
+    <string name="editor_caption_font_classic">Classic</string>
+    <string name="editor_caption_font_antique">Antique</string>
+    <string name="editor_caption_font_signature">Signature</string>
+    <string name="editor_caption_font_cd">%1$s caption font</string>
 
     <!-- Gallery -->
     <string name="gallery_title">Print Box</string>

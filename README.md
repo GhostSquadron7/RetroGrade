@@ -1,10 +1,46 @@
-# RetroGrade — Free Instant Polaroid Camera for Android
+# RetroGrade — Rediscover the Art of Analogue Photography
 
 > **Every moment deserves a print.**
 
-**RetroGrade** is a native Android instant Polaroid camera and analog photo studio built with **Kotlin**, **Jetpack Compose**, **Material 3**, **CameraX**, **Camera2Interop**, **Room**, and **DataStore**.
+RetroGrade is a retro-inspired Android camera and photo editing application that brings the nostalgic charm of analogue film photography into the modern smartphone experience. Combining classic instant-camera aesthetics, cinematic colour grading and vintage photographic effects with modern camera technology, RetroGrade transforms everyday moments into timeless memories.
 
-RetroGrade processes all camera photos, film presets, print frames, and edits **100% locally on your device** with no subscriptions, no cloud accounts, and no ads.
+Designed with a distinctive retro-modern interface, RetroGrade offers a complete photography experience — from capturing a moment to creating a personalized vintage photographic print.
+
+Key Features
+
+30 Film Presets — A curated collection of film-inspired colour profiles, including Polaroid, Kodak, Fujifilm, cinematic, vintage and instant-film aesthetics.
+
+Authentic Light Leak Effects — Four distinctive light leak presets: Soft Amber Haze, Sun Flare, Golden Edge and Amber Torch.
+
+Real-Time Film Preview — Experience film grading directly through the camera viewfinder before capturing a photograph.
+
+Five Camera Modes — Classic, Mini, Square, Strip and Standard, with single-shot and triple-shot photo strip capabilities.
+
+Adaptive Camera Controls — Device-dependent optical, hybrid and digital zoom, autofocus, flash synchronization and hardware volume-button shutter support.
+
+Photo Studio — Edit captured or imported photographs with film presets, image adjustments, creative frames and personalized captions.
+
+Vintage Caption Typography — Three selectable handwritten Polaroid caption styles, including the original Classic font, Pinyon Script and Mrs Saint Delafield.
+
+Creative Photo Frames — Classic Polaroid borders, Magazine Covers, Film Posters and customizable photographic presentations.
+
+Personalized Photo Prints — Custom border captions, nostalgic date stamps and optional RetroGrade watermarks.
+
+Retro-Modern Interface — A carefully crafted cream, charcoal and terracotta-orange design with a dynamic island-inspired camera interface.
+
+Offline Photography — Built-in film presets and caption fonts available without an internet connection.
+
+Integrated App Updates — GitHub-powered in-app updates for convenient access to new releases.
+
+Design Philosophy
+
+RetroGrade is built around the belief that photography is not just about capturing what a moment looks like, but preserving what it feels like.
+
+By combining the imperfections, warmth and character of traditional film with the convenience of modern digital photography, RetroGrade celebrates an era when every photograph felt personal, intentional and worth keeping.
+
+Not just a camera. A little nostalgia in your pocket.
+
+Made with ❤️ by Soumyadeep
 
 ---
 

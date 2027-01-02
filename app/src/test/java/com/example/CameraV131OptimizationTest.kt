@@ -588,37 +588,37 @@ class CameraV131OptimizationTest {
 
     @Test
     fun v134ReleaseVersionAndUpdateMetadataAreCompatibleWithInAppUpdater() {
-        assertEquals("1.3.4", BuildConfig.VERSION_NAME)
-        assertEquals(8, BuildConfig.VERSION_CODE)
+        assertEquals("1.3.5", BuildConfig.VERSION_NAME)
+        assertEquals(9, BuildConfig.VERSION_CODE)
         assertEquals("com.aistudio.snapora.vxkrmp", BuildConfig.APPLICATION_ID)
         assertEquals(UpdateConstants.EXPECTED_APPLICATION_ID, BuildConfig.APPLICATION_ID)
 
-        // Simulated v1.3.4 update.json published on GitHub Releases
+        // Simulated v1.3.5 update.json published on GitHub Releases
         val remoteJson = """
             {
-              "versionName": "1.3.4",
-              "versionCode": 8,
+              "versionName": "1.3.5",
+              "versionCode": 9,
               "applicationId": "com.aistudio.snapora.vxkrmp",
               "minSdk": 26,
               "apkFileName": "RetroGrade.apk",
               "apkSizeBytes": 18500000,
               "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
               "signingCertSha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
-              "publishedAt": "2026-12-30T00:00:00Z"
+              "publishedAt": "2027-01-02T00:00:00Z"
             }
         """.trimIndent()
         val parsed = UpdateMetadata.fromJsonObject(JSONObject(remoteJson))
         assertNotNull(parsed)
-        assertEquals("1.3.4", parsed!!.versionName)
-        assertEquals(8L, parsed.versionCode)
+        assertEquals("1.3.5", parsed!!.versionName)
+        assertEquals(9L, parsed.versionCode)
         assertEquals("com.aistudio.snapora.vxkrmp", parsed.applicationId)
         assertEquals("bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", parsed.signingCertSha256)
 
-        // Existing v1.3.3 (versionCode 7) users detect v1.3.4 (versionCode 8) as newer
+        // Existing v1.3.4 (versionCode 8) users detect v1.3.5 (versionCode 9) as newer
         assertTrue(
             VersionComparator.isUpdateAvailable(
-                installedVersionName = "1.3.3",
-                installedVersionCode = 7L,
+                installedVersionName = "1.3.4",
+                installedVersionCode = 8L,
                 remoteVersionName = parsed.versionName,
                 remoteVersionCode = parsed.versionCode,
                 isDraft = false,

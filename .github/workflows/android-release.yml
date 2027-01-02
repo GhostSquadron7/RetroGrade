@@ -7,9 +7,9 @@ on:
   workflow_dispatch:
     inputs:
       release_tag:
-        description: 'Version tag to publish (e.g. v1.3.4)'
+        description: 'Version tag to publish (e.g. v1.3.5)'
         required: true
-        default: 'v1.3.4'
+        default: 'v1.3.5'
 
 permissions:
   contents: write
@@ -31,7 +31,9 @@ jobs:
           else
             TAG="${GITHUB_REF_NAME}"
           fi
-          if [ "$TAG" = "v1.3.4" ]; then
+          if [ "$TAG" = "v1.3.5" ]; then
+            TITLE="RetroGrade v1.3.5 – Torn Memories Vintage Paper Frame"
+          elif [ "$TAG" = "v1.3.4" ]; then
             TITLE="RetroGrade v1.3.4 – Analogue Light Leak Film Presets"
           elif [ "$TAG" = "v1.3.3" ]; then
             TITLE="RetroGrade v1.3.3 – Premium Magazine & Cinematic Poster Frames"
@@ -167,10 +169,10 @@ jobs:
           **Build Type:** Permanently Signed Stable Production Release
 
           ## What's New in ${TAG}
-          - **Four New Analogue Light Leak Film Presets (30 Built-In Presets Total):** Introduces a dedicated **Light Leaks** collection with **Amber Haze** (\`Light Leak Daylight - Soft Amber Haze\`), **Sun Flare** (\`Light Leak Daylight - Sun Flare\`), **Golden Edge** (\`Light Leak Daylight - Golden Edge\`), and **Amber Torch** (\`Light Leak Night - Amber Torch\`). Powered by authentic radial & linear XMP optical light leak masks across live camera preview, Photo Studio, gallery thumbnails, and full-resolution exports — contained strictly inside the photographic frame with zero border bleed.
-          - **Vintage Polaroid Caption Font Styles:** Personalize Polaroid border captions in Photo Studio with three offline handwritten styles directly below the caption input: **Classic** (preserved default handwritten font), **Antique** (authentic **Pinyon Script** ornamental vintage cursive), and **Signature** (authentic **Mrs Saint Delafield** flowing calligraphic signature), with live preview, Undo/Redo, optical anti-clipping layout, and full preview-to-export parity.
-          - **All 26 Existing Presets & Studio Features Preserved:** Keeps every existing Polaroid, 35mm, Vintage, and Night preset, smart auto-hide camera preset carousel (now showing \`Film Presets · 30\`), Magazine Cover & Film Poster frames, and the minimal icon-only orange checkmark Save button intact.
-          - **Seamless In-Place Updates (Permanent Release Signing):** Built strictly with \`assembleRelease\` using RetroGrade's permanent release keystore (\`retrograde-release.jks\`, alias \`retrograde\`) and verified with Android \`apksigner\` and \`aapt2\` before publication. Users on \`v1.3.2\` or \`v1.3.3\` can update directly in place via **Settings → Check for Updates** without losing photos or settings.
+          - **New Vintage Paper Frame — Torn Memories (21 Built-In Frames Total):** Introduces an authentic aged ivory-beige photographic paper frame directly in Photo Studio's **Vintage** frames collection, featuring fine organic paper fibres, crisp straight top/left/right borders, an authentic naturally torn bottom deckle edge with exposed paper fibres, and genuine transparent PNG export outside the torn silhouette.
+          - **Seamless Compatibility Across Studio Features:** Works cleanly with all 30 built-in film presets (including all 4 Light Leak presets, keeping optical grading strictly inside the photo window), all 3 handwritten Polaroid caption font styles (**Classic**, **Antique**, and **Signature**), the optional **RetroGrade** watermark, and retro Date Stamp — all positioned safely above the torn bottom edge.
+          - **All Existing v1.3.4 Features Preserved:** Keeps all 30 film presets, 20 previous frames in exact order, Magazine Cover & Film Poster templates, smart auto-hide camera carousel, minimal icon-only orange checkmark Save button, and offline privacy intact.
+          - **Seamless In-Place Updates (Permanent Release Signing):** Built strictly with \`assembleRelease\` using RetroGrade's permanent release keystore (\`retrograde-release.jks\`, alias \`retrograde\`) and verified with Android \`apksigner\` and \`aapt2\` before publication. Users on \`v1.3.2+\` (including \`v1.3.4\`) can update directly in place via **Settings → Check for Updates** without losing photos or settings.
 
           > **One-Time Migration Note (Only for Older Debug-Signed Testing Builds — v1.3.0 / v1.3.1):**
           > If you are already on permanently signed \`v1.3.2+\`, simply update in place via **Settings → Check for Updates**. Only earlier debug-signed testing builds (\`v1.3.0\` / \`v1.3.1\`) require exporting any desired prints to \`Pictures/RetroGrade\`, uninstalling manually, and installing this permanently signed **RetroGrade.apk**.

@@ -89,8 +89,8 @@ class PrintFrameAndSignatureTest {
     @Test
     fun registryContainsAll20CuratedFramesAcrossOriginalVintageModernAndPoster() {
         val all = PrintFrameRegistry.allFrames
-        assertEquals(20, all.size)
-        assertEquals(20, all.map { it.id }.toSet().size)
+        assertEquals(21, all.size)
+        assertEquals(21, all.map { it.id }.toSet().size)
 
         val original = PrintFrameRegistry.framesForCategory(PrintFrameCategory.ORIGINAL)
         val vintage = PrintFrameRegistry.framesForCategory(PrintFrameCategory.VINTAGE)
@@ -104,7 +104,8 @@ class PrintFrameAndSignatureTest {
                 PrintFrameRegistry.VINTAGE_PAPER_ID,
                 PrintFrameRegistry.RETRO_BLACK_ID,
                 PrintFrameRegistry.FILM_NEGATIVE_ID,
-                PrintFrameRegistry.OLD_POSTCARD_ID
+                PrintFrameRegistry.OLD_POSTCARD_ID,
+                PrintFrameRegistry.TORN_MEMORIES_ID
             ),
             vintage.map { it.id }.toSet()
         )

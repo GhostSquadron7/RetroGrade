@@ -321,14 +321,14 @@ class LightLeakPresetsV134Test {
         }
         liveView.releaseResources()
 
-        // Version metadata & v1.3.3 -> v1.3.4 in-place upgrade compatibility
-        assertEquals("1.3.4", BuildConfig.VERSION_NAME)
-        assertEquals(8, BuildConfig.VERSION_CODE)
+        // Version metadata & v1.3.4 -> v1.3.5 in-place upgrade compatibility
+        assertEquals("1.3.5", BuildConfig.VERSION_NAME)
+        assertEquals(9, BuildConfig.VERSION_CODE)
         assertEquals("com.aistudio.snapora.vxkrmp", BuildConfig.APPLICATION_ID)
         assertTrue(
             VersionComparator.isUpdateAvailable(
-                installedVersionName = "1.3.3",
-                installedVersionCode = 7L,
+                installedVersionName = "1.3.4",
+                installedVersionCode = 8L,
                 remoteVersionName = BuildConfig.VERSION_NAME,
                 remoteVersionCode = BuildConfig.VERSION_CODE.toLong()
             )

@@ -519,8 +519,8 @@ class V134ReleaseReadinessAuditTest {
 
     @Test
     fun versionUpgradeDowngradeAndSigningMismatchChecksForV134() = runBlocking {
-        assertEquals("1.3.4", BuildConfig.VERSION_NAME)
-        assertEquals(8, BuildConfig.VERSION_CODE)
+        assertEquals("1.3.5", BuildConfig.VERSION_NAME)
+        assertEquals(9, BuildConfig.VERSION_CODE)
         assertEquals("com.aistudio.snapora.vxkrmp", BuildConfig.APPLICATION_ID)
 
         // v1.3.3 (7) -> v1.3.4 (8) is an eligible upgrade

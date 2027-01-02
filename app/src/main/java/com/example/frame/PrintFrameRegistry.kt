@@ -4,9 +4,9 @@ import com.example.data.model.PolaroidFrameStyle
 import java.util.concurrent.CopyOnWriteArrayList
 
 /**
- * Centralized, extensible registry of RetroGrade's 20 curated post-capture print frames:
+ * Centralized, extensible registry of RetroGrade's 21 curated post-capture print frames:
  * - Original (1): Original White
- * - Vintage Heritage (5): Aged Polaroid, Vintage Paper, Retro Black, Film Negative, Old Postcard
+ * - Vintage Heritage (6): Aged Polaroid, Vintage Paper, Retro Black, Film Negative, Old Postcard, Torn Memories
  * - Modern Minimalist (6): Minimal White, Modern Matte, Pastel Cream, Sage Green, Editorial, Modern Outline
  * - Poster Collection (8): Magazine Cover, Film Strip, Polaroid Stack, Postcard, Art Print,
  *   Film Poster, Scrapbook, Vintage Cinema
@@ -19,6 +19,7 @@ object PrintFrameRegistry {
     const val RETRO_BLACK_ID = "retro_black"
     const val FILM_NEGATIVE_ID = "film_negative"
     const val OLD_POSTCARD_ID = "old_postcard"
+    const val TORN_MEMORIES_ID = "torn_memories"
     const val MINIMAL_WHITE_ID = "minimal_white"
     const val MODERN_MATTE_ID = "modern_matte"
     const val PASTEL_CREAM_ID = "pastel_cream"
@@ -165,6 +166,27 @@ object PrintFrameRegistry {
             supportsMemoryArea = true,
             defaultShowMemoryArea = true,
             legacyFrameStyle = PolaroidFrameStyle.VINTAGE_CREAM
+        ),
+        PrintFrameDefinition(
+            id = TORN_MEMORIES_ID,
+            name = "Torn Memories",
+            shortName = "Torn Memories",
+            category = PrintFrameCategory.VINTAGE,
+            description = "Aged ivory-beige vintage paper with fine organic fibres and a naturally torn bottom edge.",
+            defaultBorderColorArgb = 0xFFE2D4C5.toInt(),
+            defaultStrokeColorArgb = 0x00000000,
+            defaultInkColorArgb = 0xFF3A3026.toInt(),
+            sideBorderScale = 1.28f,
+            topBorderScale = 1.22f,
+            bottomBorderScale = 1.26f,
+            defaultCornerRadiusFraction = 0.0f,
+            defaultTextureIntensity = 0.90f,
+            textureStyle = FrameTextureStyle.TORN_MEMORIES_PAPER,
+            decorationStyle = FrameDecorationStyle.TORN_MEMORIES_EDGE,
+            supportsMemoryArea = true,
+            defaultShowMemoryArea = true,
+            legacyFrameStyle = PolaroidFrameStyle.VINTAGE_CREAM,
+            hasTornBottomEdge = true
         )
     )
 

@@ -197,17 +197,28 @@ fun EditorCanvasPreview(
             with(density) { fittedWidth.toPx() } / metrics.totalWidthPx.toFloat().coerceAtLeast(1f)
         }
 
+        val hasTornBottom = !isBorderless &&
+            effectiveEditState.frameCustomization.resolvedDefinition().hasTornBottomEdge
         val outerCornerDp = if (isBorderless) {
             10.dp
         } else {
             with(density) { (metrics.cornerRadiusPx * scaleFactor).toDp() }
         }
-        val previewShape = RoundedCornerShape(outerCornerDp)
+        val previewShape = if (hasTornBottom) {
+            RoundedCornerShape(
+                topStart = outerCornerDp,
+                topEnd = outerCornerDp,
+                bottomStart = 0.dp,
+                bottomEnd = 0.dp
+            )
+        } else {
+            RoundedCornerShape(outerCornerDp)
+        }
 
         Surface(
             shape = previewShape,
             color = Color.Transparent,
-            shadowElevation = performanceConfig.polaroidCardShadowDp.dp,
+            shadowElevation = if (hasTornBottom) 0.dp else performanceConfig.polaroidCardShadowDp.dp,
             modifier = Modifier
                 .width(fittedWidth)
                 .height(fittedHeight)

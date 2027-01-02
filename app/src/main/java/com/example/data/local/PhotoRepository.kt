@@ -349,7 +349,9 @@ class PhotoRepository(
         runCatching {
             ensureSufficientStorage()
             val existing = photoDao.getById(photoId) ?: error("Photo no longer exists.")
-            val newRenderedFile = File(photosDir, "print_${existing.id}_${nextUniqueToken()}.jpg")
+            val useTransparentPng = requiresTransparentPng(editState)
+            val ext = if (useTransparentPng) "png" else "jpg"
+            val newRenderedFile = File(photosDir, "print_${existing.id}_${nextUniqueToken()}.$ext")
             val width: Int
             val height: Int
             var rendered: Bitmap? = null
@@ -369,11 +371,13 @@ class PhotoRepository(
                         editState = editState,
                         panelTimestampsMs = editState.stripPanels.map { it.capturedAtMs }
                     )
-                    writeHighQualityJpeg(rendered, newRenderedFile)
-                    PhysicalCameraVerifier.copyCameraExifMetadata(
-                        File(editState.stripPanels.first().originalPath),
-                        newRenderedFile
-                    )
+                    writeRenderedPrint(rendered, newRenderedFile, useTransparentPng)
+                    if (!useTransparentPng) {
+                        PhysicalCameraVerifier.copyCameraExifMetadata(
+                            File(editState.stripPanels.first().originalPath),
+                            newRenderedFile
+                        )
+                    }
                     width = rendered.width
                     height = rendered.height
                 } finally {
@@ -388,8 +392,10 @@ class PhotoRepository(
                     ?: error("Unable to load original image for full-quality export.")
                 try {
                     rendered = processor.renderFinalPrint(source, editState, existing.createdAt)
-                    writeHighQualityJpeg(rendered, newRenderedFile)
-                    PhysicalCameraVerifier.copyCameraExifMetadata(File(existing.originalPath), newRenderedFile)
+                    writeRenderedPrint(rendered, newRenderedFile, useTransparentPng)
+                    if (!useTransparentPng) {
+                        PhysicalCameraVerifier.copyCameraExifMetadata(File(existing.originalPath), newRenderedFile)
+                    }
                     width = rendered.width
                     height = rendered.height
                 } finally {
@@ -497,12 +503,15 @@ class PhotoRepository(
             val sourceFile = File(photo.renderedPath)
             if (!sourceFile.exists()) error("Rendered photo file missing.")
 
+            val isPng = sourceFile.name.endsWith(".png", ignoreCase = true)
+            val ext = if (isPng) "png" else "jpg"
+            val mimeType = if (isPng) "image/png" else "image/jpeg"
             val timestampStr = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date(photo.createdAt))
-            val fileName = "RetroGrade_${timestampStr}_${photo.id}.jpg"
+            val fileName = "RetroGrade_${timestampStr}_${photo.id}.$ext"
 
             val values = ContentValues().apply {
                 put(MediaStore.Images.Media.DISPLAY_NAME, fileName)
-                put(MediaStore.Images.Media.MIME_TYPE, "image/jpeg")
+                put(MediaStore.Images.Media.MIME_TYPE, mimeType)
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                     put(MediaStore.Images.Media.RELATIVE_PATH, "${Environment.DIRECTORY_PICTURES}/RetroGrade")
                     put(MediaStore.Images.Media.IS_PENDING, 1)
@@ -546,14 +555,55 @@ class PhotoRepository(
             "${context.packageName}.fileprovider",
             file
         )
+        val mimeType = if (file.name.endsWith(".png", ignoreCase = true)) "image/png" else "image/jpeg"
         return Intent(Intent.ACTION_SEND).apply {
-            type = "image/jpeg"
+            type = mimeType
             putExtra(Intent.EXTRA_STREAM, uri)
             clipData = ClipData.newRawUri("", uri)
             if (photo.caption.isNotBlank()) {
                 putExtra(Intent.EXTRA_TEXT, photo.caption)
             }
             addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        }
+    }
+
+    /**
+     * Determines whether a rendered print requires lossless transparent PNG output
+     * (e.g., Torn Memories with true transparency outside the torn bottom silhouette).
+     */
+    internal fun requiresTransparentPng(editState: PhotoEditState): Boolean {
+        val def = editState.frameCustomization.resolvedDefinition()
+        if (!def.hasTornBottomEdge) return false
+        return editState.format != PhotoFormat.STANDARD_PHOTO || editState.frameCustomization.addFrameToStandard
+    }
+
+    private fun writeRenderedPrint(bitmap: Bitmap, destination: File, useTransparentPng: Boolean) {
+        if (useTransparentPng) {
+            writeLosslessPng(bitmap, destination)
+        } else {
+            writeHighQualityJpeg(bitmap, destination)
+        }
+    }
+
+    private fun writeLosslessPng(bitmap: Bitmap, destination: File) {
+        destination.parentFile?.mkdirs()
+        val tempFile = File(destination.parentFile, "${destination.name}.tmp")
+        try {
+            FileOutputStream(tempFile).use { out ->
+                val ok = bitmap.compress(Bitmap.CompressFormat.PNG, 100, out)
+                if (!ok) error("Failed to encode PNG to storage.")
+                out.fd.sync()
+            }
+            if (destination.exists()) {
+                destination.delete()
+            }
+            if (!tempFile.renameTo(destination)) {
+                tempFile.copyTo(destination, overwrite = true)
+                tempFile.delete()
+            }
+        } catch (e: Exception) {
+            tempFile.delete()
+            throw e
         }
     }
 

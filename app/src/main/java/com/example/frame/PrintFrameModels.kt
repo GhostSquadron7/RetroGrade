@@ -27,7 +27,8 @@ enum class FrameTextureStyle {
     OLD_POSTCARD,
     SOFT_MATTE,
     ARCHIVAL_COTTON,
-    KRAFT_SCRAPBOOK
+    KRAFT_SCRAPBOOK,
+    TORN_MEMORIES_PAPER
 }
 
 /**
@@ -48,7 +49,8 @@ enum class FrameDecorationStyle {
     POSTER_ART_PRINT,
     POSTER_FILM_POSTER,
     POSTER_SCRAPBOOK,
-    POSTER_VINTAGE_CINEMA
+    POSTER_VINTAGE_CINEMA,
+    TORN_MEMORIES_EDGE
 }
 
 /**
@@ -126,7 +128,8 @@ data class PrintFrameDefinition(
     val editableTextSlots: List<FrameEditableTextSlot> = emptyList(),
     val hasBuiltInBrandMark: Boolean = false,
     val isFullBleedPoster: Boolean = false,
-    val usesCustomPosterSignature: Boolean = false
+    val usesCustomPosterSignature: Boolean = false,
+    val hasTornBottomEdge: Boolean = false
 ) {
     val defaultBorderComposeColor: Color get() = Color(defaultBorderColorArgb)
     val defaultStrokeComposeColor: Color get() = Color(defaultStrokeColorArgb)

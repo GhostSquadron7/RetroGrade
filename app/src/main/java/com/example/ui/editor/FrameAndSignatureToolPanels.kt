@@ -1141,9 +1141,12 @@ private fun FrameThumbnailCard(
         Text(
             text = definition.shortName,
             style = MaterialTheme.typography.labelSmall,
+            fontSize = if (definition.shortName.length > 11) 10.sp else 11.sp,
+            lineHeight = 12.sp,
+            textAlign = androidx.compose.ui.text.style.TextAlign.Center,
             fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
             color = if (selected) TerracottaCoral else MaterialTheme.colorScheme.onSurface,
-            maxLines = 1,
+            maxLines = 2,
             overflow = TextOverflow.Ellipsis
         )
     }

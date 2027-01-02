@@ -311,7 +311,7 @@ private fun GalleryPolaroidTile(
         ImageRequest.Builder(context)
             .data(File(photo.renderedPath))
             .size(performanceConfig.galleryThumbnailPx)
-            .allowRgb565(true)
+            .allowRgb565(!photo.renderedPath.endsWith(".png", ignoreCase = true))
             .crossfade(performanceConfig.enableCrossfade)
             .build()
     }

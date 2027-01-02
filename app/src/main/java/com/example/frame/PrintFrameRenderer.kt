@@ -2,10 +2,14 @@ package com.example.frame
 
 import android.content.Context
 import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.graphics.BitmapShader
 import android.graphics.Canvas
 import android.graphics.Color
+import android.graphics.ColorMatrix
+import android.graphics.ColorMatrixColorFilter
 import android.graphics.LinearGradient
+import android.graphics.Matrix
 import android.graphics.Paint
 import android.graphics.Path
 import android.graphics.RadialGradient
@@ -97,13 +101,17 @@ class PrintFrameRenderer(private val context: Context) {
 
     private val textureLock = Any()
     private val cachedTextureShaders = HashMap<FrameTextureStyle, Shader>()
+    private var cachedTornPaperTile: Bitmap? = null
+    private var cachedTornBottomEdge: Bitmap? = null
 
     /**
-     * Releases cached reusable tileable paper texture shaders on memory pressure or backgrounding.
+     * Releases cached reusable tileable paper texture shaders and frame edge overlays on memory pressure.
      */
     fun trimCaches() {
         synchronized(textureLock) {
             cachedTextureShaders.clear()
+            cachedTornPaperTile = null
+            cachedTornBottomEdge = null
         }
     }
 
@@ -219,13 +227,27 @@ class PrintFrameRenderer(private val context: Context) {
             max(10, (refDim * 0.03f).roundToInt())
         }
         val rawBottomPx = (refDim * baseBottomFraction * def.bottomBorderScale * thickness).roundToInt()
-        val bottomPx = max(rawBottomPx, minBottomForSignature)
+        val estTotalW = photoWidth + sidePx * 2
+        val minBottomForTorn = if (def.hasTornBottomEdge) {
+            val tornStripFullH = (estTotalW * TORN_STRIP_ASPECT_RATIO).roundToInt().coerceAtLeast(16)
+            if (showMemoryArea) {
+                max(
+                    (refDim * 0.34f * thickness).roundToInt(),
+                    (tornStripFullH * 2.15f).roundToInt()
+                )
+            } else {
+                (tornStripFullH * 1.18f).roundToInt()
+            }
+        } else {
+            0
+        }
+        val bottomPx = max(max(rawBottomPx, minBottomForSignature), minBottomForTorn)
 
         val gapPx = if (panelCount > 1) {
             (refDim * baseGapFraction * thickness.coerceIn(0.8f, 1.25f)).roundToInt().coerceAtLeast(6)
         } else 0
 
-        val totalW = photoWidth + sidePx * 2
+        val totalW = estTotalW
         val totalH = topPx + photoHeight * panelCount + gapPx * max(0, panelCount - 1) + bottomPx
         val cornerRadiusPx = (min(totalW, totalH) * frameCust.effectiveCornerRadiusFraction())
             .coerceIn(0f, min(totalW, totalH) * 0.08f)
@@ -377,24 +399,55 @@ class PrintFrameRenderer(private val context: Context) {
         val textureIntensity = frameCust.effectiveTextureIntensity()
 
         val outerRect = RectF(0f, 0f, totalW, totalH)
-        val renderBody: Canvas.() -> Unit = {
-            // 1. Paper / border base color
-            drawColor(borderColor)
+        val hasTornBottom = def.hasTornBottomEdge
+        val tornStripFullH = if (hasTornBottom) {
+            min(metrics.bottomBorderPx.toFloat(), totalW * TORN_STRIP_ASPECT_RATIO).coerceAtLeast(8f)
+        } else {
+            0f
+        }
+        val tornStripTopY = totalH - tornStripFullH
+        val tornOverlapBottomY = if (hasTornBottom) {
+            (tornStripTopY + tornStripFullH * TORN_STRIP_TOP_FADE_FRACTION + 1.5f).coerceAtMost(totalH)
+        } else {
+            totalH
+        }
+        val tornVisibleReserveH = if (hasTornBottom) {
+            tornStripFullH * (1f - TORN_STRIP_TOP_FADE_FRACTION)
+        } else {
+            0f
+        }
 
-            // 2. Subtle cached paper texture
-            if (textureIntensity > 0.01f) {
-                val effectiveTextureStyle = if (def.textureStyle == FrameTextureStyle.NONE) {
-                    FrameTextureStyle.VINTAGE_PAPER
-                } else {
-                    def.textureStyle
-                }
-                drawPaperTexture(
+        val renderBody: Canvas.() -> Unit = {
+            if (hasTornBottom) {
+                // 1 & 2. Torn Memories aged ivory-beige paper stock (drawn strictly down to the
+                // opaque seam of the torn bottom strip so below-tear exterior stays genuinely transparent).
+                drawTornMemoriesPaperBody(
                     canvas = this,
-                    width = totalW,
-                    height = totalH,
-                    style = effectiveTextureStyle,
-                    intensity = textureIntensity
+                    totalW = totalW,
+                    bodyBottomY = tornOverlapBottomY,
+                    borderColorArgb = borderColor,
+                    isCustomTinted = frameCust.customBorderColorArgb != null,
+                    textureIntensity = textureIntensity
                 )
+            } else {
+                // 1. Paper / border base color
+                drawColor(borderColor)
+
+                // 2. Subtle cached paper texture
+                if (textureIntensity > 0.01f) {
+                    val effectiveTextureStyle = if (def.textureStyle == FrameTextureStyle.NONE) {
+                        FrameTextureStyle.VINTAGE_PAPER
+                    } else {
+                        def.textureStyle
+                    }
+                    drawPaperTexture(
+                        canvas = this,
+                        width = totalW,
+                        height = totalH,
+                        style = effectiveTextureStyle,
+                        intensity = textureIntensity
+                    )
+                }
             }
 
             // 3. Decorative background elements (vintage/modern decorations & 8 Poster Collection templates)
@@ -473,10 +526,34 @@ class PrintFrameRenderer(private val context: Context) {
                 )
             }
 
-            // 5. Outer subtle print edge hairline (omitted on full-bleed Magazine Cover & matte-edge Film Poster)
+            // 4c. Authentic torn bottom paper edge strip (seamless top blend + exposed fibres + true alpha=0 exterior)
+            if (hasTornBottom) {
+                drawTornMemoriesBottomEdgeStrip(
+                    canvas = this,
+                    totalW = totalW,
+                    stripTopY = tornStripTopY,
+                    totalH = totalH,
+                    borderColorArgb = borderColor,
+                    isCustomTinted = frameCust.customBorderColorArgb != null
+                )
+            }
+
+            // 5. Outer subtle print edge hairline (omitted on full-bleed Magazine Cover & matte-edge Film Poster;
+            //    for Torn Memories, draw only whisper-subtle top/left/right edge definition, never across torn bottom)
             val skipOuterStroke = def.isFullBleedPoster ||
                 def.decorationStyle == FrameDecorationStyle.POSTER_FILM_POSTER
-            if (!skipOuterStroke && Color.alpha(strokeColor) > 0) {
+            if (hasTornBottom) {
+                val edgePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                    color = Color.argb(36, 128, 108, 86)
+                    style = Paint.Style.STROKE
+                    strokeWidth = max(1f, totalW * 0.0014f)
+                }
+                val half = edgePaint.strokeWidth * 0.5f
+                val sideEndY = (tornStripTopY + tornStripFullH * 0.36f).coerceAtMost(totalH)
+                drawLine(half, half, totalW - half, half, edgePaint)
+                drawLine(half, half, half, sideEndY, edgePaint)
+                drawLine(totalW - half, half, totalW - half, sideEndY, edgePaint)
+            } else if (!skipOuterStroke && Color.alpha(strokeColor) > 0) {
                 val outerStrokeWidth = if (def.decorationStyle == FrameDecorationStyle.MODERN_OUTLINE) {
                     max(2f, totalW * 0.0045f)
                 } else {
@@ -498,7 +575,12 @@ class PrintFrameRenderer(private val context: Context) {
 
             // 6. Bottom memory area: handwritten caption + optional RetroGrade Signature (guaranteed non-overlapping)
             val bottomContentTop = photoRects.lastOrNull()?.bottom ?: (totalH - metrics.bottomBorderPx)
-            val bottomAreaHeight = (totalH - bottomContentTop).coerceAtLeast(0f)
+            val intactBottomY = if (hasTornBottom) {
+                (totalH - tornVisibleReserveH - max(4f, totalW * 0.008f)).coerceAtLeast(bottomContentTop)
+            } else {
+                totalH
+            }
+            val bottomAreaHeight = (intactBottomY - bottomContentTop).coerceAtLeast(0f)
             val areaLeft = metrics.sideBorderPx.toFloat()
             val areaWidth = (totalW - metrics.sideBorderPx * 2f).coerceAtLeast(1f)
             val signature = editState.signatureWatermark
@@ -555,7 +637,7 @@ class PrintFrameRenderer(private val context: Context) {
                 } else {
                     bottomContentTop + bottomAreaHeight * 0.42f
                 }
-                val sigHeight = (totalH - sigTop).coerceAtLeast(10f)
+                val sigHeight = (intactBottomY - sigTop).coerceAtLeast(10f)
                 drawRetroGradeSignature(
                     canvas = this,
                     areaLeft = areaLeft,
@@ -571,7 +653,16 @@ class PrintFrameRenderer(private val context: Context) {
 
         if (metrics.cornerRadiusPx > 0.5f) {
             val clipPath = Path().apply {
-                addRoundRect(outerRect, metrics.cornerRadiusPx, metrics.cornerRadiusPx, Path.Direction.CW)
+                if (hasTornBottom) {
+                    val r = metrics.cornerRadiusPx
+                    addRoundRect(
+                        outerRect,
+                        floatArrayOf(r, r, r, r, 0f, 0f, 0f, 0f),
+                        Path.Direction.CW
+                    )
+                } else {
+                    addRoundRect(outerRect, metrics.cornerRadiusPx, metrics.cornerRadiusPx, Path.Direction.CW)
+                }
             }
             canvas.withClip(clipPath) {
                 renderBody()
@@ -1156,6 +1247,7 @@ class PrintFrameRenderer(private val context: Context) {
             FrameTextureStyle.SOFT_MATTE -> 4106
             FrameTextureStyle.ARCHIVAL_COTTON -> 4107
             FrameTextureStyle.KRAFT_SCRAPBOOK -> 4108
+            FrameTextureStyle.TORN_MEMORIES_PAPER -> 4109
             FrameTextureStyle.NONE -> 4100
         }
         val rng = Random(seed)
@@ -1180,7 +1272,8 @@ class PrintFrameRenderer(private val context: Context) {
                     }
                     FrameTextureStyle.VINTAGE_PAPER,
                     FrameTextureStyle.OLD_POSTCARD,
-                    FrameTextureStyle.KRAFT_SCRAPBOOK -> {
+                    FrameTextureStyle.KRAFT_SCRAPBOOK,
+                    FrameTextureStyle.TORN_MEMORIES_PAPER -> {
                         val cross = if (x % 5 == 0) 6 else 0
                         val a = when {
                             n > 165 -> ((n - 165) * 1.1f + fiberBias).roundToInt().coerceIn(0, 90)
@@ -1221,8 +1314,123 @@ class PrintFrameRenderer(private val context: Context) {
         return shader
     }
 
+    private fun getOrLoadTornPaperTile(): Bitmap? {
+        synchronized(textureLock) {
+            cachedTornPaperTile?.takeIf { !it.isRecycled }?.let { return it }
+        }
+        val opts = BitmapFactory.Options().apply {
+            inScaled = false
+            inPreferredConfig = Bitmap.Config.ARGB_8888
+        }
+        val decoded = BitmapFactory.decodeResource(context.resources, R.drawable.frame_torn_memories_paper_tile, opts)
+        if (decoded != null) {
+            synchronized(textureLock) {
+                cachedTornPaperTile = decoded
+            }
+        }
+        return decoded
+    }
+
+    private fun getOrLoadTornBottomEdge(): Bitmap? {
+        synchronized(textureLock) {
+            cachedTornBottomEdge?.takeIf { !it.isRecycled }?.let { return it }
+        }
+        val opts = BitmapFactory.Options().apply {
+            inScaled = false
+            inPreferredConfig = Bitmap.Config.ARGB_8888
+        }
+        val decoded = BitmapFactory.decodeResource(context.resources, R.drawable.frame_torn_memories_bottom_edge, opts)
+        if (decoded != null) {
+            synchronized(textureLock) {
+                cachedTornBottomEdge = decoded
+            }
+        }
+        return decoded
+    }
+
+    private fun buildTornPaperTintFilter(targetColorArgb: Int): ColorMatrixColorFilter {
+        val rScale = (Color.red(targetColorArgb) / TORN_REF_PAPER_R).coerceIn(0.12f, 1.35f)
+        val gScale = (Color.green(targetColorArgb) / TORN_REF_PAPER_G).coerceIn(0.12f, 1.35f)
+        val bScale = (Color.blue(targetColorArgb) / TORN_REF_PAPER_B).coerceIn(0.12f, 1.35f)
+        val matrix = ColorMatrix(
+            floatArrayOf(
+                rScale, 0f, 0f, 0f, 0f,
+                0f, gScale, 0f, 0f, 0f,
+                0f, 0f, bScale, 0f, 0f,
+                0f, 0f, 0f, 1f, 0f
+            )
+        )
+        return ColorMatrixColorFilter(matrix)
+    }
+
+    private fun drawTornMemoriesPaperBody(
+        canvas: Canvas,
+        totalW: Float,
+        bodyBottomY: Float,
+        borderColorArgb: Int,
+        isCustomTinted: Boolean,
+        textureIntensity: Float
+    ) {
+        val basePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = borderColorArgb
+            style = Paint.Style.FILL
+        }
+        canvas.drawRect(0f, 0f, totalW, bodyBottomY, basePaint)
+
+        if (textureIntensity <= 0.01f) return
+        val tileBitmap = getOrLoadTornPaperTile() ?: return
+
+        // Scale the seamless 480x480 reference paper tile proportionally to print width
+        // so paper fibres maintain consistent physical scale across thumbnails, preview, and 2400px export.
+        val tileScale = (totalW / TORN_REF_PAPER_WIDTH).coerceIn(0.08f, 2.5f)
+        val shader = BitmapShader(tileBitmap, Shader.TileMode.REPEAT, Shader.TileMode.REPEAT)
+        val matrix = Matrix().apply {
+            setScale(tileScale, tileScale)
+        }
+        shader.setLocalMatrix(matrix)
+
+        val tileAlpha = (textureIntensity.coerceIn(0f, 1f) * 255f).roundToInt().coerceIn(0, 255)
+        val tilePaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG).apply {
+            this.shader = shader
+            this.alpha = tileAlpha
+            if (isCustomTinted) {
+                colorFilter = buildTornPaperTintFilter(borderColorArgb)
+            }
+        }
+        canvas.drawRect(0f, 0f, totalW, bodyBottomY, tilePaint)
+    }
+
+    private fun drawTornMemoriesBottomEdgeStrip(
+        canvas: Canvas,
+        totalW: Float,
+        stripTopY: Float,
+        totalH: Float,
+        borderColorArgb: Int,
+        isCustomTinted: Boolean
+    ) {
+        val stripBitmap = getOrLoadTornBottomEdge() ?: return
+        val dstRect = RectF(0f, stripTopY, totalW, totalH)
+        val paint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG).apply {
+            if (isCustomTinted) {
+                colorFilter = buildTornPaperTintFilter(borderColorArgb)
+            }
+        }
+        canvas.drawBitmap(stripBitmap, null, dstRect, paint)
+    }
+
     companion object {
         const val BRAND_WORDMARK_TEXT = "RetroGrade"
+
+        /**
+         * Exact measured proportions of the bundled Torn Memories torn-edge strip asset (1390x180)
+         * extracted from the supplied aged paper reference image.
+         */
+        private const val TORN_REF_PAPER_WIDTH = 1390f
+        private const val TORN_STRIP_ASPECT_RATIO = 180f / 1390f
+        private const val TORN_STRIP_TOP_FADE_FRACTION = 36f / 180f
+        private const val TORN_REF_PAPER_R = 226f
+        private const val TORN_REF_PAPER_G = 212f
+        private const val TORN_REF_PAPER_B = 197f
 
         /**
          * Exact RGB values of RetroGrade's original multicoloured header stripe (from Color.kt / VintageComponents.kt):

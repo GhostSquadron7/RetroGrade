@@ -400,11 +400,11 @@ class CaptionFontStylesV134Test {
         assertEquals("Paris 1998", caption)
         composeTestRule.onNodeWithTag("editor_caption_font_signature").assertIsSelected()
 
-        // Scope check: Application-wide typography & version v1.3.4 (code 8) remain untouched
+        // Scope check: Application-wide typography & version v1.3.5 (code 9) remain intact
         assertEquals(PlayfairDisplayFamily, SnaporaTypography.displayLarge.fontFamily)
         assertEquals(PlusJakartaSansFamily, SnaporaTypography.bodyMedium.fontFamily)
-        assertEquals("1.3.4", BuildConfig.VERSION_NAME)
-        assertEquals(8, BuildConfig.VERSION_CODE)
+        assertEquals("1.3.5", BuildConfig.VERSION_NAME)
+        assertEquals(9, BuildConfig.VERSION_CODE)
     }
 
     @Test

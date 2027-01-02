@@ -199,7 +199,7 @@ fun PhotoDetailScreen(
                         ImageRequest.Builder(context)
                             .data(File(currentPhoto.renderedPath))
                             .size(performanceConfig.detailViewerMaxDim)
-                            .allowRgb565(true)
+                            .allowRgb565(!currentPhoto.renderedPath.endsWith(".png", ignoreCase = true))
                             .crossfade(performanceConfig.enableCrossfade)
                             .build()
                     }

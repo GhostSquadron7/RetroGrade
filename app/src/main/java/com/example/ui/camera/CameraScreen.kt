@@ -2017,7 +2017,7 @@ fun CameraScreen(
                                 ImageRequest.Builder(context)
                                     .data(File(latestThumbPath))
                                     .size(160)
-                                    .allowRgb565(true)
+                                    .allowRgb565(!latestThumbPath.endsWith(".png", ignoreCase = true))
                                     .crossfade(false)
                                     .build()
                             }
